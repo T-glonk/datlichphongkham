@@ -260,7 +260,7 @@
                 android:layout_marginTop="4dp"
                 android:background="@drawable/bg_edit_text"
                 android:gravity="top"
-                android:hint="Uống thuốc đúng giờ, tránh ăn thức ăn chua cay, nhiều dầu mỡ..."
+                android:hint="Nhập hướng dẫn điều trị và lưu ý"
                 android:inputType="textMultiLine"
                 android:textSize="13sp" />
 
@@ -279,8 +279,29 @@
                 android:layout_height="46dp"
                 android:layout_marginTop="4dp"
                 android:background="@drawable/bg_edit_text"
-                android:hint="Ví dụ: Tái khám sau 14 ngày hoặc khi có dấu hiệu bất thường"
+                android:hint="YYYY-MM-DD · Bỏ trống nếu không hẹn tái khám"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnReferPatient"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Lập phiếu chuyển viện"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnVisitServices"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Chỉ định và xác nhận dịch vụ"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnAmendRecord"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Bổ sung hồ sơ"
+                android:visibility="gone" />
 
             <!-- Submit Finish Exam -->
             <Button
@@ -290,7 +311,7 @@
                 android:layout_marginTop="20dp"
                 android:layout_marginBottom="24dp"
                 android:backgroundTint="@color/status_completed"
-                android:text="HOÀN TẤT KHÁM &amp; IN HỒ SƠ"
+                android:text="LƯU KẾT LUẬN KHÁM"
                 android:textColor="@color/white"
                 android:textSize="15sp"
                 android:textStyle="bold"

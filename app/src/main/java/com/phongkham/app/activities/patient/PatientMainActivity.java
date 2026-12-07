@@ -19,7 +19,7 @@ import com.phongkham.app.R;
 import com.phongkham.app.activities.AuthActivity;
 import com.phongkham.app.adapters.DoctorAdapter;
 import com.phongkham.app.adapters.SpecialtyAdapter;
-import com.phongkham.app.database.DoctorDao;
+import com.phongkham.app.network.ClinicApi;
 import com.phongkham.app.models.Doctor;
 import com.phongkham.app.models.Specialty;
 import com.phongkham.app.utils.SessionManager;
@@ -29,7 +29,7 @@ import java.util.List;
 
 public class PatientMainActivity extends AppCompatActivity {
     private SessionManager sessionManager;
-    private DoctorDao doctorDao;
+    private final List<Doctor> availableDoctors = new ArrayList<>();
 
     private TextView tvWelcomePatient, tvResetFilter;
     private ImageView ivLogout;
@@ -47,7 +47,6 @@ public class PatientMainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_patient_main);
 
         sessionManager = new SessionManager(this);
-        doctorDao = new DoctorDao(this);
 
         initViews();
         setupData();
@@ -69,19 +68,20 @@ public class PatientMainActivity extends AppCompatActivity {
     }
 
     private void setupData() {
-        // Specialties Horizontal List
-        List<Specialty> specialties = doctorDao.getAllSpecialties();
-        SpecialtyAdapter specialtyAdapter = new SpecialtyAdapter(this, specialties, specialty -> {
-            selectedSpecialtyId = specialty.getId();
-            filterDoctors();
-            Toast.makeText(this, "Đang lọc dịch vụ: " + specialty.getName(), Toast.LENGTH_SHORT).show();
-        });
         rvSpecialties.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false));
-        rvSpecialties.setAdapter(specialtyAdapter);
-
-        // Doctors Vertical List
-        doctorList.clear();
-        doctorList.addAll(doctorDao.getAllDoctors());
+        ClinicApi.listSpecialties(new ClinicApi.CatalogCallback<Specialty>() {
+            @Override public void onLoaded(List<Specialty> entries) {
+                if (isFinishing()) return;
+                SpecialtyAdapter adapter = new SpecialtyAdapter(PatientMainActivity.this, entries, specialty -> {
+                    selectedSpecialtyId = specialty.getId();
+                    filterDoctors();
+                });
+                rvSpecialties.setAdapter(adapter);
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(PatientMainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
         doctorAdapter = new DoctorAdapter(this, doctorList, new DoctorAdapter.OnDoctorClickListener() {
             @Override
             public void onDoctorClick(Doctor doctor) {
@@ -141,15 +141,29 @@ public class PatientMainActivity extends AppCompatActivity {
 
     private void filterDoctors() {
         String keyword = etSearchDoctor.getText().toString().trim();
-        List<Doctor> filtered = doctorDao.searchDoctors(keyword, selectedSpecialtyId);
+        String normalized = keyword.toLowerCase(java.util.Locale.ROOT);
         doctorList.clear();
-        doctorList.addAll(filtered);
+        for (Doctor doctor : availableDoctors) {
+            if ((selectedSpecialtyId == null || selectedSpecialtyId == doctor.getSpecialtyId())
+                    && (doctor.getFullName().toLowerCase(java.util.Locale.ROOT).contains(normalized)
+                    || doctor.getSpecialtyName().toLowerCase(java.util.Locale.ROOT).contains(normalized))) doctorList.add(doctor);
+        }
         doctorAdapter.notifyDataSetChanged();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        filterDoctors();
+        ClinicApi.listDoctors(new ClinicApi.CatalogCallback<Doctor>() {
+            @Override public void onLoaded(List<Doctor> entries) {
+                if (isFinishing()) return;
+                availableDoctors.clear();
+                availableDoctors.addAll(entries);
+                filterDoctors();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(PatientMainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 }

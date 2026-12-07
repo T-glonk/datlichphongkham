@@ -69,10 +69,10 @@ public class AppointmentAdapter extends RecyclerView.Adapter<AppointmentAdapter.
         // Status badge color & text
         holder.tvStatusBadge.setText(DateTimeUtils.getStatusVietnamese(a.getStatus()));
         switch (a.getStatus()) {
-            case Appointment.STATUS_CONFIRMED:
+            case Appointment.STATUS_ARRIVED:
                 holder.tvStatusBadge.setTextColor(Color.parseColor("#0284C7"));
                 break;
-            case Appointment.STATUS_EXAMINING:
+            case Appointment.STATUS_IN_PROGRESS:
                 holder.tvStatusBadge.setTextColor(Color.parseColor("#8B5CF6"));
                 break;
             case Appointment.STATUS_COMPLETED:
@@ -100,21 +100,21 @@ public class AppointmentAdapter extends RecyclerView.Adapter<AppointmentAdapter.
         holder.btnActionSecondary.setVisibility(View.VISIBLE);
 
         if (User.ROLE_PATIENT.equals(currentRole)) {
-            if (Appointment.STATUS_PENDING.equals(a.getStatus()) || Appointment.STATUS_CONFIRMED.equals(a.getStatus())) {
+            if (Appointment.STATUS_BOOKED.equals(a.getStatus())) {
                 holder.btnActionSecondary.setText("Hủy lịch");
                 holder.btnActionPrimary.setText("Xem chi tiết");
             } else if (Appointment.STATUS_COMPLETED.equals(a.getStatus())) {
-                holder.btnActionSecondary.setText("Đánh giá");
+                holder.btnActionSecondary.setVisibility(View.GONE);
                 holder.btnActionPrimary.setText("Xem đơn thuốc");
             } else {
                 holder.btnActionSecondary.setVisibility(View.GONE);
                 holder.btnActionPrimary.setText("Xem chi tiết");
             }
         } else if (User.ROLE_DOCTOR.equals(currentRole)) {
-            if (Appointment.STATUS_CONFIRMED.equals(a.getStatus()) || Appointment.STATUS_PENDING.equals(a.getStatus())) {
+            if (Appointment.STATUS_ARRIVED.equals(a.getStatus())) {
                 holder.btnActionSecondary.setText("Báo vắng");
                 holder.btnActionPrimary.setText("Bắt đầu khám");
-            } else if (Appointment.STATUS_EXAMINING.equals(a.getStatus())) {
+            } else if (Appointment.STATUS_IN_PROGRESS.equals(a.getStatus())) {
                 holder.btnActionSecondary.setVisibility(View.GONE);
                 holder.btnActionPrimary.setText("Tiếp tục khám");
             } else if (Appointment.STATUS_COMPLETED.equals(a.getStatus())) {
@@ -123,13 +123,19 @@ public class AppointmentAdapter extends RecyclerView.Adapter<AppointmentAdapter.
             } else {
                 holder.layoutActionButtons.setVisibility(View.GONE);
             }
+        } else if (User.ROLE_ACCOUNTANT.equals(currentRole)) {
+            holder.btnActionPrimary.setText("Xem hóa đơn");
+            holder.btnActionSecondary.setVisibility(View.GONE);
+        } else if (User.ROLE_NURSE.equals(currentRole)) {
+            holder.btnActionPrimary.setText("Đo sinh hiệu");
+            holder.btnActionSecondary.setVisibility(View.GONE);
         } else if (User.ROLE_STAFF.equals(currentRole)) {
-            if (Appointment.STATUS_PENDING.equals(a.getStatus())) {
+            if (Appointment.STATUS_BOOKED.equals(a.getStatus())) {
                 holder.btnActionSecondary.setText("Hủy lịch");
                 holder.btnActionPrimary.setText("Tiếp nhận & Cấp số");
             } else if (Appointment.STATUS_COMPLETED.equals(a.getStatus())) {
                 holder.btnActionSecondary.setVisibility(View.GONE);
-                holder.btnActionPrimary.setText("Lập hóa đơn");
+                holder.btnActionPrimary.setText("Chi tiết");
             } else {
                 holder.btnActionSecondary.setVisibility(View.GONE);
                 holder.btnActionPrimary.setText("Chi tiết");

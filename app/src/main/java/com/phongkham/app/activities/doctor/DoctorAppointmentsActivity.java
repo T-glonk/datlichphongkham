@@ -16,14 +16,11 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
 import com.phongkham.app.adapters.AppointmentAdapter;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.DoctorDao;
 import com.phongkham.app.models.Appointment;
-import com.phongkham.app.models.Doctor;
 import com.phongkham.app.models.User;
+import com.phongkham.app.network.ClinicApi;
+import com.phongkham.app.network.TcpClient;
 import com.phongkham.app.utils.DateTimeUtils;
-import com.phongkham.app.utils.SessionManager;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -32,17 +29,12 @@ import java.util.List;
 import java.util.Locale;
 
 public class DoctorAppointmentsActivity extends AppCompatActivity {
-    private SessionManager sessionManager;
-    private DoctorDao doctorDao;
-    private AppointmentDao appointmentDao;
-    private AuditLogDao auditLogDao;
 
     private ImageView ivBack;
     private TextView tvAppointmentCount, tvDoctorEmptyState;
     private EditText etDoctorDateFilter;
     private RecyclerView rvDoctorAppointments;
 
-    private Doctor currentDoctor;
     private String selectedDate = "";
     private List<Appointment> appointmentList = new ArrayList<>();
     private AppointmentAdapter adapter;
@@ -52,15 +44,10 @@ public class DoctorAppointmentsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_doctor_appointments);
 
-        sessionManager = new SessionManager(this);
-        doctorDao = new DoctorDao(this);
-        appointmentDao = new AppointmentDao(this);
-        auditLogDao = new AuditLogDao(this);
 
         selectedDate = DateTimeUtils.getToday();
 
         initViews();
-        loadDoctorProfile();
         setupDatePicker();
     }
 
@@ -74,16 +61,6 @@ public class DoctorAppointmentsActivity extends AppCompatActivity {
         ivBack.setOnClickListener(v -> finish());
         etDoctorDateFilter.setText(selectedDate);
         rvDoctorAppointments.setLayoutManager(new LinearLayoutManager(this));
-    }
-
-    private void loadDoctorProfile() {
-        int userId = sessionManager.getUserId();
-        currentDoctor = doctorDao.getDoctorByUserId(userId);
-        if (currentDoctor == null) {
-            List<Doctor> all = doctorDao.getAllDoctors();
-            if (!all.isEmpty()) currentDoctor = all.get(0);
-        }
-        loadAppointments();
     }
 
     private void setupDatePicker() {
@@ -102,8 +79,21 @@ public class DoctorAppointmentsActivity extends AppCompatActivity {
     }
 
     private void loadAppointments() {
-        if (currentDoctor == null) return;
-        appointmentList = appointmentDao.getAppointmentsByDoctorAndDate(currentDoctor.getId(), selectedDate);
+        String date = selectedDate;
+        ClinicApi.listAppointments("GET_DOCTOR_APPOINTMENTS", date, new ClinicApi.ListCallback() {
+            @Override public void onLoaded(List<Appointment> rows) {
+                if (isFinishing() || !date.equals(selectedDate)) return;
+                appointmentList = rows;
+                showAppointments();
+            }
+
+            @Override public void onError(String message) {
+                Toast.makeText(DoctorAppointmentsActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showAppointments() {
 
         if (appointmentList.isEmpty()) {
             rvDoctorAppointments.setVisibility(View.GONE);
@@ -117,40 +107,54 @@ public class DoctorAppointmentsActivity extends AppCompatActivity {
             adapter = new AppointmentAdapter(this, appointmentList, User.ROLE_DOCTOR, new AppointmentAdapter.OnAppointmentActionListener() {
                 @Override
                 public void onPrimaryAction(Appointment appointment) {
-                    Intent intent = new Intent(DoctorAppointmentsActivity.this, DoctorExamineActivity.class);
-                    intent.putExtra("appointment", appointment);
-                    startActivity(intent);
+                    openAppointment(appointment);
                 }
 
                 @Override
                 public void onSecondaryAction(Appointment appointment) {
-                    showCancelDialog(appointment);
+                    if (Appointment.STATUS_ARRIVED.equals(appointment.getStatus())) {
+                        new AlertDialog.Builder(DoctorAppointmentsActivity.this)
+                                .setTitle("Xác nhận bệnh nhân vắng mặt")
+                                .setPositiveButton("Báo vắng", (dialog, which) ->
+                                        updateExamStatus(appointment, Appointment.STATUS_NO_SHOW, DoctorAppointmentsActivity.this::loadAppointments))
+                                .setNegativeButton("Quay lại", null).show();
+                    }
                 }
 
                 @Override
                 public void onItemClick(Appointment appointment) {
-                    Intent intent = new Intent(DoctorAppointmentsActivity.this, DoctorExamineActivity.class);
-                    intent.putExtra("appointment", appointment);
-                    startActivity(intent);
+                    openAppointment(appointment);
                 }
             });
             rvDoctorAppointments.setAdapter(adapter);
         }
     }
 
-    private void showCancelDialog(Appointment appt) {
-        new AlertDialog.Builder(this)
-                .setTitle("Hủy ca khám")
-                .setMessage("Bạn có chắc chắn muốn hủy lịch hẹn của bệnh nhân " + appt.getPatientName() + "?")
-                .setPositiveButton("Hủy lịch", (dialog, which) -> {
-                    appointmentDao.updateStatus(appt.getId(), Appointment.STATUS_CANCELLED, "Bác sĩ hủy vì bận đột xuất");
-                    auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_DOCTOR,
-                            "HỦY LỊCH HẸN", "Bác sĩ hủy lịch hẹn mã " + appt.getAppointmentCode());
-                    Toast.makeText(this, "Đã hủy ca khám thành công!", Toast.LENGTH_SHORT).show();
-                    loadAppointments();
-                })
-                .setNegativeButton("Quay lại", null)
-                .show();
+    private void openAppointment(Appointment appointment) {
+        String status = appointment.getStatus();
+        if (Appointment.STATUS_COMPLETED.equals(status) || Appointment.STATUS_IN_PROGRESS.equals(status)) {
+            showExam(appointment);
+        } else if (Appointment.STATUS_ARRIVED.equals(status)) {
+            updateExamStatus(appointment, Appointment.STATUS_IN_PROGRESS, () -> showExam(appointment));
+        } else {
+            Toast.makeText(this, "Lịch hẹn chưa sẵn sàng để khám.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showExam(Appointment appointment) {
+        Intent intent = new Intent(this, DoctorExamineActivity.class);
+        intent.putExtra("appointment", appointment);
+        startActivity(intent);
+    }
+
+    private void updateExamStatus(Appointment appointment, String status, Runnable onSuccess) {
+        ClinicApi.appointmentAction("APPOINTMENT_UPDATE_STATUS", appointment.getId(), "status", status,
+                new TcpClient.ResponseCallback() {
+                    @Override public void onSuccess(org.json.JSONObject response) { onSuccess.run(); }
+                    @Override public void onError(String message) {
+                        Toast.makeText(DoctorAppointmentsActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
     }
 
     @Override

@@ -80,6 +80,12 @@
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_edit_text" />
 
+            <Spinner
+                android:id="@+id/spinnerClinicService"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:contentDescription="Dịch vụ khám" />
+
             <!-- Doctor Fee & Info Card -->
             <androidx.cardview.widget.CardView
                 android:id="@+id/cardDoctorInfo"

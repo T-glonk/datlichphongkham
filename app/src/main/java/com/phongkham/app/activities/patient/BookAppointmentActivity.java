@@ -19,18 +19,13 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
 import com.phongkham.app.adapters.TimeSlotAdapter;
-import com.phongkham.app.business.BusinessRulesValidator;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.DoctorDao;
-import com.phongkham.app.models.Appointment;
 import com.phongkham.app.models.Doctor;
+import com.phongkham.app.models.Appointment;
 import com.phongkham.app.models.Specialty;
 import com.phongkham.app.models.TimeSlot;
-import com.phongkham.app.models.User;
 import com.phongkham.app.network.TcpClient;
+import com.phongkham.app.network.ClinicApi;
 import com.phongkham.app.utils.DateTimeUtils;
-import com.phongkham.app.utils.SessionManager;
 
 import org.json.JSONObject;
 
@@ -41,12 +36,6 @@ import java.util.List;
 import java.util.Locale;
 
 public class BookAppointmentActivity extends AppCompatActivity {
-    private DoctorDao doctorDao;
-    private AppointmentDao appointmentDao;
-    private com.phongkham.app.database.MedicalRecordDao medicalRecordDao;
-    private AuditLogDao auditLogDao;
-    private BusinessRulesValidator rulesValidator;
-    private SessionManager sessionManager;
 
     private ImageView ivBack;
     private Spinner spinnerSpecialty, spinnerDoctor;
@@ -60,40 +49,53 @@ public class BookAppointmentActivity extends AppCompatActivity {
     private android.widget.LinearLayout layoutFollowUpDetails;
     private Spinner spinnerOldRecords;
     private TextView tvOldRecordSummary;
-    private List<com.phongkham.app.models.MedicalRecord> oldRecordsList = new ArrayList<>();
-    private com.phongkham.app.models.MedicalRecord selectedOldRecord = null;
 
     private List<Specialty> specialtyList = new ArrayList<>();
     private List<Doctor> doctorList = new ArrayList<>();
-    private List<TimeSlot> slotList = new ArrayList<>();
+    private int doctorQuery;
+    private int slotQuery;
     private TimeSlotAdapter slotAdapter;
 
     private Doctor currentSelectedDoctor = null;
     private String selectedDate = "";
     private int preSelectedDoctorId = -1;
+    private Appointment rescheduleAppointment;
+    private int staffPlanId;
+    private int staffPatientId;
+    private int selectedPlanId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_book_appointment);
 
-        doctorDao = new DoctorDao(this);
-        appointmentDao = new AppointmentDao(this);
-        medicalRecordDao = new com.phongkham.app.database.MedicalRecordDao(this);
-        auditLogDao = new AuditLogDao(this);
-        rulesValidator = new BusinessRulesValidator(this);
-        sessionManager = new SessionManager(this);
 
         preSelectedDoctorId = getIntent().getIntExtra("selectedDoctorId", -1);
 
+        rescheduleAppointment = (Appointment) getIntent().getSerializableExtra("rescheduleAppointment");
+        staffPlanId = getIntent().getIntExtra("followUpPlanId", 0);
+        staffPatientId = getIntent().getIntExtra("followUpPatientId", 0);
         initViews();
+        if (staffPlanId > 0) {
+            rgAppointmentType.setVisibility(View.GONE);
+            btnConfirmBooking.setText("Đặt lịch tái khám");
+        }
+        if (rescheduleAppointment != null) {
+            etSymptoms.setHint("Lý do đổi lịch");
+            btnConfirmBooking.setText("Xác nhận đổi lịch");
+            rgAppointmentType.setVisibility(View.GONE);
+        }
         setupSpecialties();
         setupDatePicker();
         setupFollowUpModule();
         setupListeners();
     }
 
+    private Spinner spinnerClinicService;
+    private List<JSONObject> consultationServices = new ArrayList<>();
+
     private void initViews() {
+        spinnerClinicService = findViewById(R.id.spinnerClinicService);
         ivBack = findViewById(R.id.ivBack);
         spinnerSpecialty = findViewById(R.id.spinnerSpecialty);
         spinnerDoctor = findViewById(R.id.spinnerDoctor);
@@ -118,7 +120,24 @@ public class BookAppointmentActivity extends AppCompatActivity {
     }
 
     private void setupSpecialties() {
-        specialtyList = doctorDao.getAllSpecialties();
+        TcpClient.sendRequest("GET_SPECIALTIES", null, new TcpClient.ResponseCallback() {
+            @Override
+            public void onSuccess(JSONObject response) {
+                org.json.JSONArray rows = response.optJSONArray("data");
+                specialtyList = new ArrayList<>();
+                for (int i = 0; rows != null && i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    specialtyList.add(new Specialty(row.optInt("id"), row.optString("name"),
+                            row.optString("description"), ""));
+                }
+                showSpecialtyOptions();
+            }
+
+            @Override public void onError(String message) { showNetworkMessage(message); }
+        });
+    }
+
+    private void showSpecialtyOptions() {
         List<String> specialtyNames = new ArrayList<>();
         specialtyNames.add("--- Tất cả dịch vụ Cơ Xương Khớp ---");
         for (Specialty s : specialtyList) {
@@ -145,7 +164,41 @@ public class BookAppointmentActivity extends AppCompatActivity {
     }
 
     private void loadDoctors(Integer specialtyId) {
-        doctorList = doctorDao.searchDoctors("", specialtyId);
+        int selection = ++doctorQuery;
+        currentSelectedDoctor = null;
+        loadTimeSlots();
+        JSONObject filter = new JSONObject();
+        try {
+            filter.put("specialtyId", specialtyId == null ? 0 : specialtyId);
+        } catch (org.json.JSONException e) {
+            showNetworkMessage("Không thể gửi bộ lọc chuyên khoa.");
+            return;
+        }
+        TcpClient.sendRequest("GET_DOCTORS", filter, new TcpClient.ResponseCallback() {
+            @Override
+            public void onSuccess(JSONObject response) {
+                if (selection != doctorQuery || isFinishing()) return;
+                org.json.JSONArray rows = response.optJSONArray("data");
+                doctorList = new ArrayList<>();
+                for (int i = 0; rows != null && i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    Doctor doctor = new Doctor(row.optInt("id"), row.optInt("userId"), row.optString("fullName"),
+                            row.optInt("specialtyId"), row.optString("specialtyName"), row.optString("degree"),
+                            row.optInt("experienceYears"), row.optDouble("consultationFee"),
+                            (float) row.optDouble("rating"), row.optString("bio"));
+                    doctor.setWorkingDays(row.optString("workingDays"));
+                    doctorList.add(doctor);
+                }
+                showDoctorOptions();
+            }
+
+            @Override public void onError(String message) {
+                if (selection == doctorQuery) showNetworkMessage(message);
+            }
+        });
+    }
+
+    private void showDoctorOptions() {
         List<String> doctorNames = new ArrayList<>();
         int selectIdx = 0;
 
@@ -172,6 +225,7 @@ public class BookAppointmentActivity extends AppCompatActivity {
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (position < doctorList.size()) {
                     currentSelectedDoctor = doctorList.get(position);
+                    loadConsultationServices(currentSelectedDoctor);
                     updateDoctorInfoCard();
                     loadTimeSlots();
                 }
@@ -196,54 +250,39 @@ public class BookAppointmentActivity extends AppCompatActivity {
                 loadPatientOldRecords();
             } else {
                 layoutFollowUpDetails.setVisibility(View.GONE);
-                selectedOldRecord = null;
+                selectedPlanId = 0;
                 tvOldRecordSummary.setVisibility(View.GONE);
             }
         });
     }
 
     private void loadPatientOldRecords() {
-        int patientId = sessionManager.getUserId();
-        oldRecordsList = medicalRecordDao.getRecordsByPatientId(patientId);
-
-        List<String> recordLabels = new ArrayList<>();
-        if (oldRecordsList.isEmpty()) {
-            recordLabels.add("--- Không tìm thấy hồ sơ cũ (Nhập mới bên dưới) ---");
-            tvOldRecordSummary.setVisibility(View.VISIBLE);
-            tvOldRecordSummary.setText("ℹ️ Chưa có lịch sử hồ sơ bệnh án cũ trong hệ thống. Bạn vẫn có thể điền triệu chứng và ghi chú tái khám ở mục bên dưới.");
-        } else {
-            recordLabels.add("--- Chọn bệnh án cũ để đối chiếu & cập nhật ---");
-            for (com.phongkham.app.models.MedicalRecord mr : oldRecordsList) {
-                recordLabels.add("Hồ sơ #" + mr.getId() + " - Chẩn đoán: " + mr.getDiagnosis() + " (" + mr.getCreatedAt() + ")");
-            }
-        }
-
-        ArrayAdapter<String> recordAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, recordLabels);
-        spinnerOldRecords.setAdapter(recordAdapter);
-
-        spinnerOldRecords.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (position > 0 && position - 1 < oldRecordsList.size()) {
-                    selectedOldRecord = oldRecordsList.get(position - 1);
-                    tvOldRecordSummary.setVisibility(View.VISIBLE);
-                    tvOldRecordSummary.setText("📌 Bệnh án cũ #" + selectedOldRecord.getId() + "\n" +
-                            "• Chẩn đoán: " + selectedOldRecord.getDiagnosis() + "\n" +
-                            "• Triệu chứng trước: " + selectedOldRecord.getSymptoms() + "\n" +
-                            "• Lời dặn/Ghi chú: " + (selectedOldRecord.getNotes() != null ? selectedOldRecord.getNotes() : "Đúng hẹn tái khám"));
-
-                    String currentSymptoms = etSymptoms.getText().toString().trim();
-                    if (currentSymptoms.isEmpty()) {
-                        etSymptoms.setText("[Tái khám theo hồ sơ #" + selectedOldRecord.getId() + " - " + selectedOldRecord.getDiagnosis() + "]: Tình trạng hiện tại: ");
-                        etSymptoms.setSelection(etSymptoms.getText().length());
-                    }
-                } else {
-                    selectedOldRecord = null;
+        TcpClient.sendRequest("FOLLOW_UP_LIST", null, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(JSONObject response) {
+                if (!rbFollowUp.isChecked() || isFinishing()) return;
+                org.json.JSONArray rows = response.optJSONArray("data");
+                List<JSONObject> plans = new ArrayList<>();
+                List<String> labels = new ArrayList<>();
+                labels.add("Chọn kế hoạch tái khám");
+                for (int i = 0; rows != null && i < rows.length(); i++) {
+                    JSONObject plan = rows.optJSONObject(i);
+                    if (plan == null || "BOOKED".equals(plan.optString("status"))) continue;
+                    plans.add(plan);
+                    labels.add("Hẹn tái khám ngày " + plan.optString("dueDate"));
                 }
+                tvOldRecordSummary.setVisibility(View.VISIBLE);
+                tvOldRecordSummary.setText(plans.isEmpty() ? "Chưa có kế hoạch tái khám đang chờ đặt lịch."
+                        : "Chọn kế hoạch do bác sĩ chỉ định.");
+                spinnerOldRecords.setAdapter(new ArrayAdapter<>(BookAppointmentActivity.this,
+                        android.R.layout.simple_spinner_dropdown_item, labels));
+                spinnerOldRecords.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                        selectedPlanId = position == 0 ? 0 : plans.get(position - 1).optInt("id");
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> parent) { selectedPlanId = 0; }
+                });
             }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
+            @Override public void onError(String message) { showNetworkMessage(message); }
         });
     }
 
@@ -268,44 +307,67 @@ public class BookAppointmentActivity extends AppCompatActivity {
         });
     }
 
+    private void loadConsultationServices(Doctor selected) {
+        consultationServices.clear();
+        spinnerClinicService.setAdapter(null);
+        ClinicApi.consultationServices(selected.getSpecialtyId(), new ClinicApi.CatalogCallback<JSONObject>() {
+            @Override public void onLoaded(List<JSONObject> entries) {
+                if (isFinishing() || currentSelectedDoctor == null || selected.getId() != currentSelectedDoctor.getId()) return;
+                consultationServices = entries;
+                List<String> names = new ArrayList<>();
+                for (JSONObject item : entries) {
+                    names.add(item.optString("name") + " · " + DateTimeUtils.formatCurrency(item.optLong("fee")));
+                }
+                spinnerClinicService.setAdapter(new ArrayAdapter<>(BookAppointmentActivity.this,
+                        android.R.layout.simple_spinner_dropdown_item, names));
+            }
+            @Override public void onError(String message) { showNetworkMessage(message); }
+        });
+    }
+
     private void loadTimeSlots() {
+        int selection = ++slotQuery;
+        btnConfirmBooking.setEnabled(false);
+        slotAdapter = null;
+        rvTimeSlots.setAdapter(null);
         if (currentSelectedDoctor == null) return;
 
-        slotList.clear();
-
-        // 1. Kiểm tra bác sĩ có đăng ký nghỉ phép ngày này không
-        if (doctorDao.isDoctorOnLeave(currentSelectedDoctor.getId(), selectedDate)) {
-            Toast.makeText(this, "⚠️ Bác sĩ " + currentSelectedDoctor.getFullName() + " đã đăng ký nghỉ phép ngày " + selectedDate + "!\nVui lòng chọn ngày khám khác.", Toast.LENGTH_LONG).show();
-            slotAdapter = new TimeSlotAdapter(this, slotList, slot -> {});
-            rvTimeSlots.setAdapter(slotAdapter);
+        int doctorId = currentSelectedDoctor.getId();
+        String date = selectedDate;
+        JSONObject filter = new JSONObject();
+        try {
+            filter.put("doctorId", doctorId);
+            filter.put("date", date);
+        } catch (org.json.JSONException e) {
+            showNetworkMessage("Không thể gửi ngày khám.");
             return;
         }
-
-        slotList = doctorDao.getTimeSlots(currentSelectedDoctor.getId(), selectedDate);
-        if (slotList.isEmpty()) {
-            String[] standardSlots = {
-                    "08:00 - 08:30", "08:30 - 09:00", "09:00 - 09:30", "09:30 - 10:00",
-                    "10:00 - 10:30", "10:30 - 11:00", "11:00 - 11:30", "11:30 - 12:00",
-                    "15:00 - 15:30", "15:30 - 16:00", "16:00 - 16:30", "16:30 - 17:00",
-                    "17:00 - 17:30", "17:30 - 18:00", "18:00 - 18:30", "18:30 - 19:00",
-                    "19:00 - 19:30", "19:30 - 20:00"
-            };
-            for (String slotStr : standardSlots) {
-                slotList.add(new TimeSlot(0, currentSelectedDoctor.getId(), selectedDate, slotStr, 3, 0));
+        TcpClient.sendRequest("GET_AVAILABLE_SLOTS", filter, new TcpClient.ResponseCallback() {
+            @Override
+            public void onSuccess(JSONObject response) {
+                if (selection != slotQuery || isFinishing()) return;
+                org.json.JSONArray rows = response.optJSONArray("data");
+                List<TimeSlot> available = new ArrayList<>();
+                for (int i = 0; rows != null && i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row == null || !row.optBoolean("isAvailable")) continue;
+                    available.add(new TimeSlot(row.optInt("id"), doctorId, row.optInt("assignmentId"), date, row.optString("slotTime"),
+                            row.optInt("maxPatients"), row.optInt("bookedPatients")));
+                }
+                slotAdapter = new TimeSlotAdapter(BookAppointmentActivity.this, available,
+                        slot -> btnConfirmBooking.setEnabled(true));
+                rvTimeSlots.setAdapter(slotAdapter);
+                if (available.isEmpty()) showNetworkMessage("Bác sĩ không có khung giờ còn chỗ trong ngày này.");
             }
-        }
 
-        // Lọc các ca khám khả dụng
-        List<TimeSlot> availableSlots = new ArrayList<>();
-        for (TimeSlot s : slotList) {
-            if (s.isAvailable()) {
-                availableSlots.add(s);
+            @Override public void onError(String message) {
+                if (selection == slotQuery) showNetworkMessage(message);
             }
-        }
-        slotList = availableSlots;
+        });
+    }
 
-        slotAdapter = new TimeSlotAdapter(this, slotList, slot -> {});
-        rvTimeSlots.setAdapter(slotAdapter);
+    private void showNetworkMessage(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
     private void setupListeners() {
@@ -331,89 +393,55 @@ public class BookAppointmentActivity extends AppCompatActivity {
             return;
         }
 
-        int patientId = sessionManager.getUserId();
-
-        if (doctorDao.isDoctorOnLeave(currentSelectedDoctor.getId(), selectedDate)) {
-            Toast.makeText(this, "⚠️ Bác sĩ đã đăng ký nghỉ phép ngày " + selectedDate + ". Không thể đặt lịch!", Toast.LENGTH_LONG).show();
+        Doctor doctor = currentSelectedDoctor;
+        String date = selectedDate;
+        String slot = selectedSlot.getSlotTime();
+        int serviceIndex = spinnerClinicService.getSelectedItemPosition();
+        if (serviceIndex < 0 || serviceIndex >= consultationServices.size()) {
+            showNetworkMessage("Chọn dịch vụ khám phù hợp.");
             return;
         }
-
-        if (rulesValidator.isPastDateTime(selectedDate, selectedSlot.getSlotTime())) {
-            Toast.makeText(this, "Không thể đặt lịch cho khung giờ đã trôi qua trong quá khứ!", Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        if (rulesValidator.isSlotFull(currentSelectedDoctor.getId(), selectedDate, selectedSlot.getSlotTime())) {
-            Toast.makeText(this, "Khung giờ này vừa mới đầy bệnh nhân. Vui lòng chọn khung giờ khác!", Toast.LENGTH_LONG).show();
-            loadTimeSlots();
-            return;
-        }
-
-        if (rulesValidator.hasPatientOverlap(patientId, selectedDate, selectedSlot.getSlotTime(), null)) {
-            Toast.makeText(this, "Bạn đã có một lịch khám khác vào khung giờ này! Không thể đặt trùng.", Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        boolean isFollowUp = rbFollowUp != null && rbFollowUp.isChecked();
-        String apptType = isFollowUp ? "Tái khám" : "Khám lần đầu";
-
         JSONObject bookData = new JSONObject();
         try {
-            bookData.put("patientId", patientId);
-            bookData.put("patientName", sessionManager.getFullName());
-            bookData.put("doctorId", currentSelectedDoctor.getId());
-            bookData.put("doctorName", currentSelectedDoctor.getFullName());
-            bookData.put("specialtyName", currentSelectedDoctor.getSpecialtyName());
-            bookData.put("appointmentDate", selectedDate);
-            bookData.put("timeSlot", selectedSlot.getSlotTime());
+            bookData.put("doctorId", doctor.getId());
+            if (selectedSlot.getAssignmentId() > 0) bookData.put("assignmentId", selectedSlot.getAssignmentId());
+            bookData.put("serviceId", consultationServices.get(serviceIndex).optInt("id"));
+            bookData.put("specialtyId", doctor.getSpecialtyId());
+            bookData.put("appointmentDate", date);
+            bookData.put("timeSlot", slot);
             bookData.put("symptoms", symptoms);
-            bookData.put("appointmentType", apptType);
-            if (selectedOldRecord != null) {
-                bookData.put("previousRecordId", selectedOldRecord.getId());
+            if (rescheduleAppointment != null) {
+                bookData.put("appointmentId", rescheduleAppointment.getId());
+                bookData.put("reason", symptoms);
             }
-            bookData.put("fee", currentSelectedDoctor.getConsultationFee());
-        } catch (Exception ignored) {}
+            boolean followUp = staffPlanId > 0 || rbFollowUp.isChecked();
+            bookData.put("appointmentType", followUp ? "Tái khám" : "Khám lần đầu");
+            if (followUp) bookData.put("followUpPlanId", staffPlanId > 0 ? staffPlanId : selectedPlanId);
+            if (staffPatientId > 0) bookData.put("patientId", staffPatientId);
+        } catch (org.json.JSONException e) {
+            showNetworkMessage("Không thể gửi lịch hẹn.");
+            return;
+        }
 
-        TcpClient.sendRequest("BOOK_APPOINTMENT", bookData, new TcpClient.ResponseCallback() {
+        btnConfirmBooking.setEnabled(false);
+        String action = rescheduleAppointment == null ? "APPOINTMENT_CREATE" : "APPOINTMENT_RESCHEDULE";
+        TcpClient.sendRequest(action, bookData, new TcpClient.ResponseCallback() {
             @Override
             public void onSuccess(JSONObject response) {
-                String code = response.optString("appointmentCode", DateTimeUtils.generateAppointmentCode());
-                showSuccessBookingDialog(code, currentSelectedDoctor.getFullName(), selectedDate, selectedSlot.getSlotTime());
+                showSuccessBookingDialog(response.optString("appointmentCode"), doctor.getFullName(), date, slot);
             }
 
             @Override
-            public void onError(String errorMessage) {
-                Appointment appt = new Appointment();
-                appt.setAppointmentCode(DateTimeUtils.generateAppointmentCode());
-                appt.setPatientId(patientId);
-                appt.setPatientName(sessionManager.getFullName());
-                appt.setPatientPhone(sessionManager.getRole());
-                appt.setDoctorId(currentSelectedDoctor.getId());
-                appt.setDoctorName(currentSelectedDoctor.getFullName());
-                appt.setSpecialtyName(currentSelectedDoctor.getSpecialtyName());
-                appt.setAppointmentDate(selectedDate);
-                appt.setTimeSlot(selectedSlot.getSlotTime());
-                appt.setSymptoms(symptoms);
-                appt.setAppointmentType(apptType);
-                appt.setStatus(Appointment.STATUS_PENDING);
-                appt.setFee(currentSelectedDoctor.getConsultationFee());
-                appt.setPaid(false);
-
-                boolean success = appointmentDao.createAppointment(appt);
-                if (success) {
-                    auditLogDao.log(patientId, sessionManager.getFullName(), User.ROLE_PATIENT, "ĐẶT LỊCH KHÁM",
-                            "Đặt lịch thành công mã " + appt.getAppointmentCode() + " với " + currentSelectedDoctor.getFullName() + " ngày " + selectedDate);
-                    showSuccessBookingDialog(appt.getAppointmentCode(), appt.getDoctorName(), appt.getAppointmentDate(), appt.getTimeSlot());
-                } else {
-                    Toast.makeText(BookAppointmentActivity.this, "Có lỗi xảy ra: " + errorMessage, Toast.LENGTH_SHORT).show();
-                }
+            public void onError(String message) {
+                showNetworkMessage(message);
+                loadTimeSlots();
             }
         });
     }
 
     private void showSuccessBookingDialog(String code, String doctorName, String date, String timeSlot) {
         new AlertDialog.Builder(this)
-                .setTitle("🎉 Đặt Lịch Khám Thành Công!")
+                .setTitle(rescheduleAppointment == null ? "Đã đặt lịch khám" : "Đã đổi lịch khám")
                 .setMessage("• Mã lịch hẹn: " + code + "\n" +
                         "• Bác sĩ: " + doctorName + "\n" +
                         "• Ngày khám: " + date + "\n" +

@@ -9,10 +9,7 @@ import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.phongkham.app.R;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.UserDao;
-import com.phongkham.app.models.User;
-import com.phongkham.app.utils.SessionManager;
+import com.phongkham.app.network.TcpClient;
 
 public class PatientProfileActivity extends AppCompatActivity {
     private ImageView ivBack;
@@ -20,19 +17,12 @@ public class PatientProfileActivity extends AppCompatActivity {
     private EditText etProfileInsurance, etProfileAddress, etProfileMedicalHistory, etProfileAllergies;
     private Button btnSaveProfile, btnNavChangePass, btnNavNotifications;
 
-    private UserDao userDao;
-    private AuditLogDao auditLogDao;
-    private SessionManager sessionManager;
-    private User currentUser;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_patient_profile);
 
-        userDao = new UserDao(this);
-        auditLogDao = new AuditLogDao(this);
-        sessionManager = new SessionManager(this);
 
         initViews();
         loadUserProfile();
@@ -50,26 +40,37 @@ public class PatientProfileActivity extends AppCompatActivity {
         etProfileAddress = findViewById(R.id.etProfileAddress);
         etProfileMedicalHistory = findViewById(R.id.etProfileMedicalHistory);
         etProfileAllergies = findViewById(R.id.etProfileAllergies);
+        etProfileFullName.setEnabled(false);
+        etProfilePhone.setEnabled(false);
+        etProfileEmail.setEnabled(false);
+        etProfileBirthDate.setHint("YYYY-MM-DD");
         btnSaveProfile = findViewById(R.id.btnSaveProfile);
         btnNavChangePass = findViewById(R.id.btnNavChangePass);
         btnNavNotifications = findViewById(R.id.btnNavNotifications);
     }
 
     private void loadUserProfile() {
-        int userId = sessionManager.getUserId();
-        currentUser = userDao.getUserById(userId);
+        btnSaveProfile.setEnabled(false);
+        TcpClient.sendRequest("PATIENT_PROFILE_GET", null, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                org.json.JSONObject profile = response.optJSONObject("data");
+                if (profile == null || isFinishing()) return;
+                etProfileFullName.setText(profile.optString("fullName"));
+                etProfilePhone.setText(profile.optString("phone"));
+                etProfileEmail.setText(profile.optString("email"));
+                etProfileBirthDate.setText(profile.optString("birthDate"));
+                etProfileGender.setText(profile.optString("gender"));
+                etProfileInsurance.setText(profile.optString("insuranceNumber"));
+                etProfileAddress.setText(profile.optString("address"));
+                etProfileMedicalHistory.setText(profile.optString("medicalHistory"));
+                etProfileAllergies.setText(profile.optString("allergies"));
+                btnSaveProfile.setEnabled(true);
+            }
 
-        if (currentUser != null) {
-            etProfileFullName.setText(currentUser.getFullName());
-            etProfilePhone.setText(currentUser.getPhone());
-            etProfileEmail.setText(currentUser.getEmail());
-            etProfileBirthDate.setText(currentUser.getBirthDate());
-            etProfileGender.setText(currentUser.getGender());
-            etProfileInsurance.setText(currentUser.getInsuranceNumber());
-            etProfileAddress.setText(currentUser.getAddress());
-            etProfileMedicalHistory.setText(currentUser.getMedicalHistory());
-            etProfileAllergies.setText(currentUser.getAllergies());
-        }
+            @Override public void onError(String message) {
+                Toast.makeText(PatientProfileActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void setupListeners() {
@@ -86,34 +87,30 @@ public class PatientProfileActivity extends AppCompatActivity {
     }
 
     private void handleSaveProfile() {
-        if (currentUser == null) return;
-
-        String fullName = etProfileFullName.getText().toString().trim();
-        String phone = etProfilePhone.getText().toString().trim();
-
-        if (fullName.isEmpty() || phone.isEmpty()) {
-            Toast.makeText(this, "Họ tên và Số điện thoại không được để trống!", Toast.LENGTH_SHORT).show();
+        org.json.JSONObject data = new org.json.JSONObject();
+        try {
+            data.put("birthDate", etProfileBirthDate.getText().toString().trim());
+            data.put("gender", etProfileGender.getText().toString().trim());
+            data.put("insuranceNumber", etProfileInsurance.getText().toString().trim());
+            data.put("address", etProfileAddress.getText().toString().trim());
+            data.put("medicalHistory", etProfileMedicalHistory.getText().toString().trim());
+            data.put("allergies", etProfileAllergies.getText().toString().trim());
+        } catch (org.json.JSONException e) {
+            Toast.makeText(this, "Không thể gửi hồ sơ.", Toast.LENGTH_SHORT).show();
             return;
         }
 
-        currentUser.setFullName(fullName);
-        currentUser.setPhone(phone);
-        currentUser.setEmail(etProfileEmail.getText().toString().trim());
-        currentUser.setBirthDate(etProfileBirthDate.getText().toString().trim());
-        currentUser.setGender(etProfileGender.getText().toString().trim());
-        currentUser.setInsuranceNumber(etProfileInsurance.getText().toString().trim());
-        currentUser.setAddress(etProfileAddress.getText().toString().trim());
-        currentUser.setMedicalHistory(etProfileMedicalHistory.getText().toString().trim());
-        currentUser.setAllergies(etProfileAllergies.getText().toString().trim());
+        btnSaveProfile.setEnabled(false);
+        TcpClient.sendRequest("PATIENT_PROFILE_UPDATE", data, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                Toast.makeText(PatientProfileActivity.this, "Đã cập nhật hồ sơ.", Toast.LENGTH_SHORT).show();
+                finish();
+            }
 
-        boolean ok = userDao.updateUserProfile(currentUser);
-        if (ok) {
-            auditLogDao.log(currentUser.getId(), currentUser.getFullName(), currentUser.getRole(),
-                    "CẬP NHẬT HỒ SƠ", "Bệnh nhân đã cập nhật thông tin hồ sơ sức khỏe và BHYT");
-            Toast.makeText(this, "Cập nhật hồ sơ sức khỏe thành công!", Toast.LENGTH_SHORT).show();
-            finish();
-        } else {
-            Toast.makeText(this, "Có lỗi xảy ra khi lưu hồ sơ!", Toast.LENGTH_SHORT).show();
-        }
+            @Override public void onError(String message) {
+                btnSaveProfile.setEnabled(true);
+                Toast.makeText(PatientProfileActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 }

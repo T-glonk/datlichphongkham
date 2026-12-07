@@ -16,17 +16,10 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
 import com.phongkham.app.adapters.PrescriptionAdapter;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.MedicalRecordDao;
-import com.phongkham.app.database.UserDao;
-import com.phongkham.app.database.VitalSignDao;
 import com.phongkham.app.models.Appointment;
-import com.phongkham.app.models.MedicalRecord;
+import com.phongkham.app.network.ClinicApi;
+import com.phongkham.app.network.TcpClient;
 import com.phongkham.app.models.PrescriptionItem;
-import com.phongkham.app.models.User;
-import com.phongkham.app.models.VitalSign;
-import com.phongkham.app.utils.SessionManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,12 +31,6 @@ public class DoctorExamineActivity extends AppCompatActivity {
     private RecyclerView rvExaminePrescription;
     private Button btnCompleteExamine;
 
-    private AppointmentDao appointmentDao;
-    private MedicalRecordDao medicalRecordDao;
-    private VitalSignDao vitalSignDao;
-    private UserDao userDao;
-    private AuditLogDao auditLogDao;
-    private SessionManager sessionManager;
 
     private Appointment appointment;
     private List<PrescriptionItem> prescriptionItems = new ArrayList<>();
@@ -54,12 +41,6 @@ public class DoctorExamineActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_doctor_examine);
 
-        appointmentDao = new AppointmentDao(this);
-        medicalRecordDao = new MedicalRecordDao(this);
-        vitalSignDao = new VitalSignDao(this);
-        userDao = new UserDao(this);
-        auditLogDao = new AuditLogDao(this);
-        sessionManager = new SessionManager(this);
 
         appointment = (Appointment) getIntent().getSerializableExtra("appointment");
 
@@ -93,78 +74,81 @@ public class DoctorExamineActivity extends AppCompatActivity {
 
     private void displayPatientData() {
         if (appointment == null) return;
+        tvExaminePatientName.setText("Bệnh nhân: " + appointment.getPatientName()
+                + " (Mã khám: " + appointment.getAppointmentCode() + ")");
+        tvExamineReason.setText("Lý do khám: " + appointment.getSymptoms());
+        etExamineSymptoms.setText(appointment.getSymptoms());
+        btnCompleteExamine.setEnabled(false);
+        findViewById(R.id.btnReferPatient).setVisibility(View.GONE);
+        findViewById(R.id.btnVisitServices).setVisibility(View.GONE);
+        tvAddMedicine.setEnabled(false);
+        tvVitalsAlert.setVisibility(View.GONE);
 
-        tvExaminePatientName.setText("Bệnh nhân: " + appointment.getPatientName() + " (Mã khám: " + appointment.getAppointmentCode() + ")");
-        tvExamineReason.setText("Lý do khám: " + (appointment.getSymptoms() != null ? appointment.getSymptoms() : "Không có"));
+        ClinicApi.appointmentAction("CLINICAL_GET_CONTEXT", appointment.getId(), null, null,
+                new TcpClient.ResponseCallback() {
+                    @Override
+                    public void onSuccess(org.json.JSONObject response) {
+                        org.json.JSONObject context = response.optJSONObject("data");
+                        if (context == null || isFinishing()) return;
+                        StringBuilder history = new StringBuilder("Tiền sử: ").append(context.optString("history", "Chưa ghi"))
+                                .append("\nDị ứng: ").append(context.optString("allergies", "Chưa ghi"));
+                        org.json.JSONArray previous = context.optJSONArray("previous");
+                        for (int i = 0; previous != null && i < previous.length(); i++) {
+                            org.json.JSONObject row = previous.optJSONObject(i);
+                            if (row != null) history.append("\n").append(row.optString("date")).append(" · ")
+                                    .append(row.optString("diagnosis"));
+                        }
+                        tvExamineMedicalHistory.setText(history);
+                        org.json.JSONObject vitals = context.optJSONObject("vitals");
+                        tvExamineVitals.setText(vitals == null ? "Chưa ghi dấu hiệu sinh tồn." :
+                                "Huyết áp: " + vitals.optString("bloodPressure") + " mmHg\nChiều cao: "
+                                        + vitals.optString("height") + " cm · Cân nặng: " + vitals.optString("weight")
+                                        + " kg\nNhịp tim: " + vitals.optString("heartRate") + " · Nhiệt độ: "
+                                        + vitals.optString("temperature") + " °C · SpO₂: " + vitals.optString("spo2") + "%");
 
-        // Load medical history & allergies from patient profile
-        User patientUser = userDao.getUserById(appointment.getPatientId());
-        if (patientUser != null) {
-            String history = "Tiền sử bệnh: " + (patientUser.getMedicalHistory() != null ? patientUser.getMedicalHistory() : "Không có") +
-                    " • Dị ứng: " + (patientUser.getAllergies() != null ? patientUser.getAllergies() : "Không có");
-            tvExamineMedicalHistory.setText(history);
-        }
+                        org.json.JSONObject record = context.optJSONObject("record");
+                        org.json.JSONArray amendments = context.optJSONArray("amendments");
+                        if (amendments != null) for (int i = 0; i < amendments.length(); i++) {
+                            org.json.JSONObject update = amendments.optJSONObject(i);
+                            tvExamineMedicalHistory.append("\nBổ sung " + update.optString("createdAt") + ": " + update.optString("content"));
+                        }
+                        findViewById(R.id.btnAmendRecord).setVisibility(record == null ? View.GONE : View.VISIBLE);
+                        if (record == null && !Appointment.STATUS_COMPLETED.equals(appointment.getStatus())) {
+                            btnCompleteExamine.setEnabled(true);
+                            findViewById(R.id.btnReferPatient).setVisibility(View.VISIBLE);
+                            findViewById(R.id.btnVisitServices).setVisibility(View.VISIBLE);
+                            tvAddMedicine.setEnabled(true);
+                            return;
+                        }
+                        if (record != null) {
+                            etExamineSymptoms.setText(record.optString("symptoms"));
+                            etDifferentialDiagnosis.setText(record.optString("differentialDiagnosis"));
+                            etExamineDiagnosis.setText(record.optString("diagnosis"));
+                            etExamineTests.setText(record.optString("tests"));
+                            etExamineNotes.setText(record.optString("notes"));
+                            etExamineFollowUpDate.setText(record.optString("followUpDate"));
+                            prescriptionItems.addAll(ClinicApi.readPrescription(record.optJSONArray("prescription")));
+                            prescriptionAdapter.notifyDataSetChanged();
+                        }
+                        for (EditText field : new EditText[]{etExamineSymptoms, etDifferentialDiagnosis,
+                                etExamineDiagnosis, etExamineTests, etExamineNotes, etExamineFollowUpDate}) {
+                            field.setEnabled(false);
+                        }
+                    }
 
-        // Load Vital Signs recorded by nurse (Menu 4.3)
-        VitalSign vs = vitalSignDao.getVitalSignByAppointmentId(appointment.getId());
-        if (vs != null) {
-            double bmi = vs.calculateBmi();
-            String vitalsStr = String.format("• Chiều cao: %.1f cm | Cân nặng: %.1f kg | BMI: %.1f\n• Huyết áp: %s mmHg | Nhịp tim: %d bpm\n• Thân nhiệt: %.1f°C | SpO2: %d%%\n• Ghi chú điều dưỡng: %s",
-                    vs.getHeight(), vs.getWeight(), bmi, vs.getBloodPressure(), vs.getHeartRate(), vs.getTemperature(), vs.getSpo2(),
-                    vs.getOtherNotes() != null && !vs.getOtherNotes().isEmpty() ? vs.getOtherNotes() : "Bình thường");
-            tvExamineVitals.setText(vitalsStr);
-
-            if (vs.getWarningAlert() != null && !vs.getWarningAlert().isEmpty()) {
-                tvVitalsAlert.setVisibility(View.VISIBLE);
-                tvVitalsAlert.setText("⚠️ " + vs.getWarningAlert());
-            } else {
-                tvVitalsAlert.setVisibility(View.GONE);
-            }
-        } else {
-            tvExamineVitals.setText("• Chưa có số đo sinh hiệu lúc tiếp nhận (Đang dùng trị số tiêu chuẩn).");
-            tvVitalsAlert.setVisibility(View.GONE);
-        }
-
-        // If existing record exists, load it
-        MedicalRecord record = medicalRecordDao.getRecordByAppointmentId(appointment.getId());
-        if (record != null) {
-            etExamineSymptoms.setText(record.getSymptoms());
-            etDifferentialDiagnosis.setText(record.getDifferentialDiagnosis());
-            etExamineDiagnosis.setText(record.getDiagnosis());
-            etExamineTests.setText(record.getTestsRequired());
-            etExamineNotes.setText(record.getNotes());
-            etExamineFollowUpDate.setText(record.getFollowUpDate());
-        } else {
-            etExamineSymptoms.setText(appointment.getSymptoms());
-            String sym = appointment.getSymptoms() != null ? appointment.getSymptoms().toLowerCase() : "";
-            if (sym.contains("lưng") || sym.contains("cột sống") || sym.contains("chân")) {
-                etExamineDiagnosis.setText("Thoát vị đĩa đệm cột sống thắt lưng L4-L5 (M51.2)");
-                etDifferentialDiagnosis.setText("Thoái hóa cột sống thắt lưng / Chèn ép rễ thần kinh tọa");
-                etExamineTests.setText("Chụp X-Quang cột sống thắt lưng thẳng-nghiêng, Đo mật độ xương DEXA");
-                etExamineNotes.setText("Tránh ngồi xổm hoặc mang vác nặng; tập bài tập vật lý trị liệu giãn cơ lưng");
-                etExamineFollowUpDate.setText("Tái khám sau 14 ngày");
-            } else if (sym.contains("gối") || sym.contains("khớp")) {
-                etExamineDiagnosis.setText("Thoái hóa khớp gối nguyên phát độ II (M17.0)");
-                etDifferentialDiagnosis.setText("Viêm bao hoạt dịch / Tràn dịch khớp gối nhẹ");
-                etExamineTests.setText("Chụp X-Quang khớp gối hai bên, Siêu âm khớp gối");
-                etExamineNotes.setText("Hạn chế đi cầu thang; hướng dẫn bài tập tăng cường cơ tứ đầu đùi");
-                etExamineFollowUpDate.setText("Tái khám sau 1 tháng");
-            } else {
-                etExamineDiagnosis.setText("Hội chứng đau cơ xương khớp cấp (M79.1)");
-            }
-
-            // Thuốc chuyên khoa Cơ Xương Khớp mẫu
-            prescriptionItems.add(new PrescriptionItem("Celecoxib 200mg", 14, "viên", "1 viên/lần x 2 lần/ngày", "Uống sau ăn no (kháng viêm giảm đau khớp)"));
-            prescriptionItems.add(new PrescriptionItem("Eperisone HCl 50mg", 20, "viên", "1 viên/lần x 2 lần/ngày", "Uống sau ăn (thuốc giãn cơ vân)"));
-            prescriptionItems.add(new PrescriptionItem("Glucosamine 500mg", 30, "viên", "1 viên/lần x 2 lần/ngày", "Uống sáng và chiều (nuôi dưỡng sụn khớp)"));
-            prescriptionAdapter.notifyDataSetChanged();
-        }
+                    @Override public void onError(String message) {
+                        Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
     }
 
     private void setupListeners() {
         ivBack.setOnClickListener(v -> finish());
         tvAddMedicine.setOnClickListener(v -> showAddMedicineDialog());
         btnCompleteExamine.setOnClickListener(v -> handleCompleteExamine());
+        findViewById(R.id.btnReferPatient).setOnClickListener(v -> referPatient());
+        findViewById(R.id.btnAmendRecord).setOnClickListener(v -> amendRecord());
+        findViewById(R.id.btnVisitServices).setOnClickListener(v -> showServices());
     }
 
     private void showAddMedicineDialog() {
@@ -204,6 +188,182 @@ public class DoctorExamineActivity extends AppCompatActivity {
         builder.show();
     }
 
+    private void showServices() {
+        ClinicApi.appointmentAction("CLINICAL_GET_CONTEXT", appointment.getId(), null, null,
+                new TcpClient.ResponseCallback() {
+                    @Override public void onSuccess(org.json.JSONObject response) {
+                        org.json.JSONObject context = response.optJSONObject("data");
+                        org.json.JSONArray orders = context == null ? null : context.optJSONArray("serviceOrders");
+                        java.util.List<String> labels = new java.util.ArrayList<>();
+                        int count = orders == null ? 0 : orders.length();
+                        for (int i = 0; i < count; i++) {
+                            org.json.JSONObject order = orders.optJSONObject(i);
+                            labels.add(order.optString("name") + ("ORDERED".equals(order.optString("status"))
+                                    ? " · Chờ thực hiện" : " · Đã thực hiện"));
+                        }
+                        labels.add("Thêm chỉ định");
+                        new AlertDialog.Builder(DoctorExamineActivity.this).setTitle("Dịch vụ của lần khám")
+                                .setItems(labels.toArray(new String[0]), (dialog, index) -> {
+                                    if (index == count) selectService();
+                                    else if ("ORDERED".equals(orders.optJSONObject(index).optString("status"))) {
+                                        org.json.JSONObject order = orders.optJSONObject(index);
+                                        new AlertDialog.Builder(DoctorExamineActivity.this).setTitle(order.optString("name"))
+                                                .setItems(new String[]{"Ghi kết quả", "Hủy chỉ định"}, (choice, indexAction) -> {
+                                                    if (indexAction == 0) captureServiceResult(order);
+                                                    else requestCancelService(order);
+                                                }).setNegativeButton("Đóng", null).show();
+                                    }
+                                }).setNegativeButton("Đóng", null).show();
+                    }
+
+                    @Override public void onError(String message) {
+                        Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                });
+    }
+
+    private void selectService() {
+        ClinicApi.appointmentAction("SERVICE_LIST", appointment.getId(), null, null, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                org.json.JSONArray catalog = response.optJSONArray("data");
+                if (catalog == null || catalog.length() == 0) return;
+                String[] labels = new String[catalog.length()];
+                for (int i = 0; i < labels.length; i++) labels[i] = catalog.optJSONObject(i).optString("name");
+                new AlertDialog.Builder(DoctorExamineActivity.this).setTitle("Chỉ định dịch vụ")
+                        .setItems(labels, (dialog, index) ->
+                                orderService(catalog.optJSONObject(index)))
+                        .setNegativeButton("Quay lại", null).show();
+            }
+
+            @Override public void onError(String message) {
+                Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void amendRecord() {
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(this);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        EditText reason = new EditText(this);
+        reason.setHint("Lý do bổ sung");
+        EditText content = new EditText(this);
+        content.setHint("Nội dung bổ sung");
+        fields.addView(reason);
+        fields.addView(content);
+        new AlertDialog.Builder(this).setTitle("Bổ sung hồ sơ đã khóa").setView(fields)
+                .setPositiveButton("Ghi bổ sung", (dialog, which) -> {
+                    org.json.JSONObject data = new org.json.JSONObject();
+                    try {
+                        data.put("appointmentId", appointment.getId());
+                        data.put("reason", reason.getText().toString());
+                        data.put("content", content.getText().toString());
+                    } catch (org.json.JSONException e) {
+                        return;
+                    }
+                    TcpClient.sendRequest("MEDICAL_RECORD_AMEND", data, new TcpClient.ResponseCallback() {
+                        @Override public void onSuccess(org.json.JSONObject response) { displayPatientData(); }
+                        @Override public void onError(String message) {
+                            Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }).setNegativeButton("Quay lại", null).show();
+    }
+
+    private void captureServiceResult(org.json.JSONObject order) {
+        showServiceFields(order.optString("name"), "Kết quả thực hiện", "Cơ sở ngoài, nếu có",
+                order.optString("externalProvider"), (result, provider) ->
+                        submitService("SERVICE_ORDER_COMPLETE", "orderId", order.optInt("id"), "resultText", result, provider));
+    }
+
+    private void orderService(org.json.JSONObject service) {
+        showServiceFields("Chỉ định " + service.optString("name"), "Lý do lâm sàng",
+                service.optBoolean("inHouse") ? "Cơ sở ngoài, nếu có" : "Nơi thực hiện bên ngoài", "",
+                (reason, provider) -> submitService("SERVICE_ORDER_CREATE", "serviceId", service.optInt("id"),
+                        "reason", reason, provider));
+    }
+
+    private void requestCancelService(org.json.JSONObject order) {
+        EditText reason = new EditText(this);
+        reason.setHint("Lý do hủy");
+        new AlertDialog.Builder(this).setTitle("Hủy chỉ định").setView(reason)
+                .setPositiveButton("Hủy chỉ định", (dialog, which) ->
+                        submitService("SERVICE_ORDER_CANCEL", "orderId", order.optInt("id"),
+                                "reason", reason.getText().toString(), ""))
+                .setNegativeButton("Quay lại", null).show();
+    }
+
+    private void showServiceFields(String title, String detailHint, String providerHint, String providerName,
+                                   java.util.function.BiConsumer<String, String> submit) {
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(this);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        EditText detail = new EditText(this);
+        detail.setHint(detailHint);
+        EditText provider = new EditText(this);
+        provider.setHint(providerHint);
+        provider.setText(providerName);
+        fields.addView(detail);
+        fields.addView(provider);
+        new AlertDialog.Builder(this).setTitle(title).setView(fields)
+                .setPositiveButton("Lưu", (dialog, which) -> submit.accept(detail.getText().toString(), provider.getText().toString()))
+                .setNegativeButton("Đóng", null).show();
+    }
+
+    private void submitService(String action, String idField, int id, String detailField, String detail, String provider) {
+        org.json.JSONObject data = new org.json.JSONObject();
+        try {
+            data.put("appointmentId", appointment.getId());
+            data.put(idField, id);
+            data.put(detailField, detail);
+            data.put("externalProvider", provider);
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        TcpClient.sendRequest(action, data, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) { showServices(); }
+            @Override public void onError(String message) {
+                Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void referPatient() {
+        if (appointment == null) return;
+        android.widget.LinearLayout form = new android.widget.LinearLayout(this);
+        form.setOrientation(android.widget.LinearLayout.VERTICAL);
+        EditText destination = new EditText(this);
+        destination.setHint("Bệnh viện hoặc cơ sở tiếp nhận");
+        EditText reason = new EditText(this);
+        reason.setHint("Lý do chuyển viện");
+        android.widget.Spinner urgency = new android.widget.Spinner(this);
+        urgency.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Vượt khả năng thực hiện", "Khẩn cấp"}));
+        form.addView(destination);
+        form.addView(reason);
+        form.addView(urgency);
+        new AlertDialog.Builder(this).setTitle("Lập phiếu chuyển viện").setView(form)
+                .setPositiveButton("Xác nhận", (dialog, which) -> {
+                    org.json.JSONObject data = new org.json.JSONObject();
+                    try {
+                        data.put("appointmentId", appointment.getId());
+                        data.put("destination", destination.getText().toString());
+                        data.put("reason", reason.getText().toString());
+                        data.put("urgency", urgency.getSelectedItemPosition() == 1 ? "URGENT" : "OUTSIDE_CAPACITY");
+                    } catch (org.json.JSONException e) {
+                        Toast.makeText(this, "Không thể gửi phiếu chuyển viện.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    TcpClient.sendRequest("REFERRAL_CREATE", data, new TcpClient.ResponseCallback() {
+                        @Override public void onSuccess(org.json.JSONObject response) {
+                            Toast.makeText(DoctorExamineActivity.this, "Đã lập phiếu chuyển viện.", Toast.LENGTH_LONG).show();
+                            finish();
+                        }
+                        @Override public void onError(String message) {
+                            Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }).setNegativeButton("Hủy", null).show();
+    }
+
     private void handleCompleteExamine() {
         if (appointment == null) return;
 
@@ -213,31 +373,43 @@ public class DoctorExamineActivity extends AppCompatActivity {
             return;
         }
 
-        MedicalRecord record = new MedicalRecord();
-        record.setAppointmentId(appointment.getId());
-        record.setPatientId(appointment.getPatientId());
-        record.setDoctorId(appointment.getDoctorId());
-        record.setSymptoms(etExamineSymptoms.getText().toString().trim());
-        record.setDifferentialDiagnosis(etDifferentialDiagnosis.getText().toString().trim());
-        record.setDiagnosis(diagnosis);
-        record.setTestsRequired(etExamineTests.getText().toString().trim());
-        record.setNotes(etExamineNotes.getText().toString().trim());
-        record.setFollowUpDate(etExamineFollowUpDate.getText().toString().trim());
-        record.setPrescriptionItems(prescriptionItems);
+        org.json.JSONObject record = new org.json.JSONObject();
+        try {
+            record.put("appointmentId", appointment.getId());
+            record.put("symptoms", etExamineSymptoms.getText().toString().trim());
+            record.put("differentialDiagnosis", etDifferentialDiagnosis.getText().toString().trim());
+            record.put("diagnosis", diagnosis);
+            record.put("tests", etExamineTests.getText().toString().trim());
+            record.put("notes", etExamineNotes.getText().toString().trim());
+            record.put("followUpDate", etExamineFollowUpDate.getText().toString().trim());
 
-        boolean ok = medicalRecordDao.saveRecord(record);
-        if (ok) {
-            // Update appointment status to COMPLETED
-            appointmentDao.updateStatus(appointment.getId(), Appointment.STATUS_COMPLETED);
-
-            // Audit log: Thao tác sửa/ghi kết quả khám được ghi nhật ký (Menu 4.9 & 5.5)
-            auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_DOCTOR,
-                    "KẾT QUẢ KHÁM BỆNH", "Bác sĩ hoàn tất khám, chẩn đoán: '" + diagnosis + "' cho BN " + appointment.getPatientName() + " (Mã: " + appointment.getAppointmentCode() + ")");
-
-            Toast.makeText(this, "Đã lưu hồ sơ khám bệnh & in đơn thuốc thành công!", Toast.LENGTH_LONG).show();
-            finish();
-        } else {
-            Toast.makeText(this, "Lỗi khi lưu kết quả khám!", Toast.LENGTH_SHORT).show();
+            org.json.JSONArray prescription = new org.json.JSONArray();
+            for (PrescriptionItem item : prescriptionItems) {
+                org.json.JSONObject line = new org.json.JSONObject();
+                line.put("name", item.getMedicineName());
+                line.put("quantity", item.getQuantity());
+                line.put("unit", item.getUnit());
+                line.put("dosage", item.getDosage());
+                line.put("instructions", item.getInstructions());
+                prescription.put(line);
+            }
+            record.put("prescription", prescription);
+        } catch (org.json.JSONException e) {
+            Toast.makeText(this, "Không thể gửi hồ sơ khám.", Toast.LENGTH_SHORT).show();
+            return;
         }
+
+        btnCompleteExamine.setEnabled(false);
+        TcpClient.sendRequest("MEDICAL_RECORD_FINALIZE", record, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                Toast.makeText(DoctorExamineActivity.this, "Đã lưu kết luận khám.", Toast.LENGTH_SHORT).show();
+                finish();
+            }
+
+            @Override public void onError(String message) {
+                btnCompleteExamine.setEnabled(true);
+                Toast.makeText(DoctorExamineActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 }

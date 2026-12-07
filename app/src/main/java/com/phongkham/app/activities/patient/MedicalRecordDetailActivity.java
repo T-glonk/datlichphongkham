@@ -10,20 +10,17 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
 import com.phongkham.app.adapters.PrescriptionAdapter;
-import com.phongkham.app.database.MedicalRecordDao;
 import com.phongkham.app.models.Appointment;
-import com.phongkham.app.models.MedicalRecord;
-import com.phongkham.app.models.PrescriptionItem;
+import com.phongkham.app.network.ClinicApi;
+import com.phongkham.app.network.TcpClient;
 
 import java.util.ArrayList;
-import java.util.List;
 
 public class MedicalRecordDetailActivity extends AppCompatActivity {
     private ImageView ivBack;
     private TextView tvRecordCode, tvRecordDoctor, tvRecordDate, tvSymptomsDetail, tvDiagnosisDetail, tvTestsDetail, tvDoctorNotes, tvFollowUpDate;
     private RecyclerView rvPrescription;
 
-    private MedicalRecordDao medicalRecordDao;
     private Appointment appointment;
 
     @Override
@@ -31,7 +28,6 @@ public class MedicalRecordDetailActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_medical_record_detail);
 
-        medicalRecordDao = new MedicalRecordDao(this);
         appointment = (Appointment) getIntent().getSerializableExtra("appointment");
 
         initViews();
@@ -61,31 +57,27 @@ public class MedicalRecordDetailActivity extends AppCompatActivity {
         tvRecordDoctor.setText("Bác sĩ khám: " + appointment.getDoctorName() + " (" + appointment.getSpecialtyName() + ")");
         tvRecordDate.setText("Ngày khám: " + appointment.getAppointmentDate() + " (" + appointment.getTimeSlot() + ")");
 
-        MedicalRecord record = medicalRecordDao.getRecordByAppointmentId(appointment.getId());
-        List<PrescriptionItem> prescriptionItems = new ArrayList<>();
+        rvPrescription.setAdapter(new PrescriptionAdapter(this, new ArrayList<>()));
+        tvSymptomsDetail.setText("Triệu chứng: " + appointment.getSymptoms());
+        ClinicApi.appointmentAction("GET_MEDICAL_RECORD", appointment.getId(), null, null,
+                new TcpClient.ResponseCallback() {
+                    @Override
+                    public void onSuccess(org.json.JSONObject response) {
+                        org.json.JSONObject record = response.optJSONObject("data");
+                        if (record == null || isFinishing()) return;
+                        tvSymptomsDetail.setText("Triệu chứng: " + record.optString("symptoms", appointment.getSymptoms()));
+                        tvDiagnosisDetail.setText("Chẩn đoán: " + record.optString("diagnosis"));
+                        tvTestsDetail.setText("Chỉ định: " + record.optString("tests"));
+                        tvDoctorNotes.setText("Lời dặn bác sĩ: " + record.optString("notes"));
+                        tvFollowUpDate.setText("Tái khám: " + record.optString("followUpDate"));
+                        rvPrescription.setAdapter(new PrescriptionAdapter(MedicalRecordDetailActivity.this,
+                                ClinicApi.readPrescription(record.optJSONArray("prescription"))));
+                    }
 
-        if (record != null) {
-            tvSymptomsDetail.setText("Triệu chứng: " + (record.getSymptoms() != null ? record.getSymptoms() : appointment.getSymptoms()));
-            tvDiagnosisDetail.setText("Chẩn đoán: " + (record.getDiagnosis() != null ? record.getDiagnosis() : "Chưa có chẩn đoán"));
-            tvTestsDetail.setText("Chỉ định xét nghiệm: " + (record.getTestsRequired() != null && !record.getTestsRequired().isEmpty() ? record.getTestsRequired() : "Không có"));
-            tvDoctorNotes.setText("Lời dặn bác sĩ: " + (record.getNotes() != null ? record.getNotes() : "Tuân thủ hướng dẫn dùng thuốc và nghỉ ngơi hợp lý."));
-            tvFollowUpDate.setText("Tái khám: " + (record.getFollowUpDate() != null && !record.getFollowUpDate().isEmpty() ? record.getFollowUpDate() : "Khi có triệu chứng bất thường"));
-
-            // Parse or mockup prescription items
-            prescriptionItems.add(new PrescriptionItem("Omeprazol 20mg", 14, "viên", "1 viên x 1 lần/ngày", "Uống trước ăn sáng 30 phút"));
-            prescriptionItems.add(new PrescriptionItem("Phosphalugel (Gel chữ P)", 20, "gói", "1 gói x 2 lần/ngày", "Uống khi có cơn đau thượng vị"));
-        } else {
-            tvSymptomsDetail.setText("Triệu chứng: " + appointment.getSymptoms());
-            tvDiagnosisDetail.setText("Chẩn đoán: Viêm dạ dày - tá tràng");
-            tvTestsDetail.setText("Chỉ định: Nội soi dạ dày");
-            tvDoctorNotes.setText("Lời dặn: Ăn chín uống sôi, không ăn cay.");
-            tvFollowUpDate.setText("Tái khám: Sau 1 tuần");
-
-            prescriptionItems.add(new PrescriptionItem("Paracetamol 500mg", 10, "viên", "1 viên khi đau/sốt", "Sau ăn"));
-            prescriptionItems.add(new PrescriptionItem("Vitamin C 500mg", 10, "viên", "1 viên/ngày", "Sáng sau ăn"));
-        }
-
-        PrescriptionAdapter adapter = new PrescriptionAdapter(this, prescriptionItems);
-        rvPrescription.setAdapter(adapter);
+                    @Override
+                    public void onError(String message) {
+                        tvDiagnosisDetail.setText(message);
+                    }
+                });
     }
 }

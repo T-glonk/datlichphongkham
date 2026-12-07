@@ -32,6 +32,12 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <Button
+        android:id="@+id/btnPatientNotifications"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Thông báo lịch hẹn" />
+
     <!-- Empty State -->
     <TextView
         android:id="@+id/tvEmptyState"

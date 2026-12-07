@@ -14,21 +14,15 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
 import com.phongkham.app.adapters.AppointmentAdapter;
-import com.phongkham.app.business.BusinessRulesValidator;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
 import com.phongkham.app.models.Appointment;
 import com.phongkham.app.models.User;
-import com.phongkham.app.utils.SessionManager;
+import com.phongkham.app.network.ClinicApi;
+import com.phongkham.app.network.TcpClient;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class PatientAppointmentsActivity extends AppCompatActivity {
-    private AppointmentDao appointmentDao;
-    private AuditLogDao auditLogDao;
-    private BusinessRulesValidator rulesValidator;
-    private SessionManager sessionManager;
 
     private ImageView ivBack;
     private TextView tvEmptyState;
@@ -41,13 +35,8 @@ public class PatientAppointmentsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_patient_appointments);
 
-        appointmentDao = new AppointmentDao(this);
-        auditLogDao = new AuditLogDao(this);
-        rulesValidator = new BusinessRulesValidator(this);
-        sessionManager = new SessionManager(this);
 
         initViews();
-        loadAppointments();
     }
 
     private void initViews() {
@@ -56,12 +45,25 @@ public class PatientAppointmentsActivity extends AppCompatActivity {
         rvPatientAppointments = findViewById(R.id.rvPatientAppointments);
 
         ivBack.setOnClickListener(v -> finish());
+        findViewById(R.id.btnPatientNotifications).setOnClickListener(v ->
+                startActivity(new Intent(this, com.phongkham.app.activities.NotificationActivity.class)));
         rvPatientAppointments.setLayoutManager(new LinearLayoutManager(this));
     }
 
     private void loadAppointments() {
-        int patientId = sessionManager.getUserId();
-        appointmentList = appointmentDao.getAppointmentsByPatient(patientId);
+        ClinicApi.listAppointments("APPOINTMENT_LIST_OWN", null, new ClinicApi.ListCallback() {
+            @Override public void onLoaded(List<Appointment> rows) {
+                if (isFinishing()) return;
+                appointmentList = rows;
+                showAppointments();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(PatientAppointmentsActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showAppointments() {
 
         if (appointmentList.isEmpty()) {
             tvEmptyState.setVisibility(View.VISIBLE);
@@ -86,10 +88,7 @@ public class PatientAppointmentsActivity extends AppCompatActivity {
                 @Override
                 public void onSecondaryAction(Appointment appointment) {
                     if (Appointment.STATUS_COMPLETED.equals(appointment.getStatus())) {
-                        // Đánh giá bác sĩ
-                        Intent intent = new Intent(PatientAppointmentsActivity.this, ReviewDoctorActivity.class);
-                        intent.putExtra("appointment", appointment);
-                        startActivity(intent);
+                        showAppointmentDetailDialog(appointment);
                     } else {
                         // Hủy lịch
                         handleCancelAppointment(appointment);
@@ -105,36 +104,89 @@ public class PatientAppointmentsActivity extends AppCompatActivity {
         }
     }
 
-    private void handleCancelAppointment(Appointment appt) {
-        // Business Rule: Kiểm tra thời gian hủy trước giờ hẹn (ít nhất 2 tiếng)
-        if (!rulesValidator.canCancelOrReschedule(appt.getAppointmentDate(), appt.getTimeSlot())) {
-            int minHours = rulesValidator.getMinHoursBeforeCancel();
-            new AlertDialog.Builder(this)
-                    .setTitle("Không thể hủy lịch")
-                    .setMessage("Theo quy định của phòng khám, bạn chỉ có thể hủy lịch trước giờ khám tối thiểu " + minHours + " tiếng.\nHiện tại đã quá hạn hủy trực tuyến, vui lòng liên hệ trực tiếp hotline phòng khám để được hỗ trợ!")
-                    .setPositiveButton("Đã hiểu", null)
-                    .show();
-            return;
-        }
-
-        new AlertDialog.Builder(this)
-                .setTitle("Xác nhận hủy lịch khám")
-                .setMessage("Bạn có chắc chắn muốn hủy lịch khám mã " + appt.getAppointmentCode() + " không?\n(Khung giờ sẽ được giải phóng cho bệnh nhân khác)")
-                .setPositiveButton("Hủy lịch này", (dialog, which) -> {
-                    boolean ok = appointmentDao.updateStatus(appt.getId(), Appointment.STATUS_CANCELLED);
-                    if (ok) {
-                        auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_PATIENT,
-                                "HỦY LỊCH KHÁM", "Bệnh nhân đã hủy lịch hẹn mã " + appt.getAppointmentCode());
-                        Toast.makeText(PatientAppointmentsActivity.this, "Đã hủy lịch hẹn thành công!", Toast.LENGTH_SHORT).show();
+    private void handleCancelAppointment(Appointment appointment) {
+        android.widget.EditText reason = new android.widget.EditText(this);
+        reason.setHint("Lý do hủy lịch");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Hủy lịch " + appointment.getAppointmentCode())
+                .setView(reason)
+                .setPositiveButton("Hủy lịch này", null)
+                .setNegativeButton("Giữ lại lịch", null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            android.widget.Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            confirm.setOnClickListener(button -> {
+                String reasonText = reason.getText().toString().trim();
+                if (reasonText.isEmpty()) {
+                    reason.setError("Vui lòng nhập lý do hủy.");
+                    return;
+                }
+                confirm.setEnabled(false);
+                ClinicApi.appointmentAction("APPOINTMENT_CANCEL", appointment.getId(), "reason", reasonText,
+                        new TcpClient.ResponseCallback() {
+                    @Override public void onSuccess(org.json.JSONObject response) {
+                        dialog.dismiss();
                         loadAppointments();
                     }
-                })
-                .setNegativeButton("Giữ lại lịch", null)
-                .show();
+
+                    @Override public void onError(String message) {
+                        confirm.setEnabled(true);
+                        reason.setError(message);
+                    }
+                });
+            });
+        });
+        dialog.show();
+    }
+
+    private void openReschedule(Appointment appointment) {
+        Intent intent = new Intent(this, BookAppointmentActivity.class);
+        intent.putExtra("rescheduleAppointment", appointment);
+        intent.putExtra("selectedDoctorId", appointment.getDoctorId());
+        startActivity(intent);
+    }
+
+    private void showReferral(Appointment visit) {
+        ClinicApi.appointmentAction("REFERRAL_GET", visit.getId(), null, null, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                org.json.JSONObject referral = response.optJSONObject("data");
+                if (referral == null || isFinishing()) return;
+                String text = "Phòng khám Lê Lợi\nMã lần khám " + referral.optString("appointmentCode")
+                        + "\nBệnh nhân " + referral.optString("patientName")
+                        + "\nNơi tiếp nhận " + referral.optString("destination")
+                        + ("URGENT".equals(referral.optString("urgency")) ? "\nMức độ Khẩn cấp"
+                            : ("OUTSIDE_CAPACITY".equals(referral.optString("urgency")) ? "\nMức độ Vượt khả năng thực hiện" : ""))
+                        + "\nLý do " + referral.optString("reason")
+                        + "\nThời điểm " + referral.optString("createdAt");
+                new AlertDialog.Builder(PatientAppointmentsActivity.this).setTitle("Phiếu chuyển viện")
+                        .setMessage(text).setPositiveButton("In hoặc lưu PDF", (dialog, which) -> printReferral(text))
+                        .setNegativeButton("Đóng", null).show();
+            }
+
+            @Override public void onError(String message) {
+                Toast.makeText(PatientAppointmentsActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void printReferral(String text) {
+        android.webkit.WebView document = new android.webkit.WebView(this);
+        document.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                android.print.PrintManager manager = (android.print.PrintManager) getSystemService(PRINT_SERVICE);
+                if (manager != null) manager.print("Phiếu chuyển viện", view.createPrintDocumentAdapter("Phiếu chuyển viện"), null);
+            }
+        });
+        document.loadDataWithBaseURL(null, "<html><meta charset='utf-8'><body style='white-space:pre-line'>"
+                + android.text.TextUtils.htmlEncode(text) + "</body></html>", "text/html", "UTF-8", null);
     }
 
     private void showAppointmentDetailDialog(Appointment appt) {
-        new AlertDialog.Builder(this)
+        if ("REFERRED".equals(appt.getStatus())) {
+            showReferral(appt);
+            return;
+        }
+        AlertDialog.Builder details = new AlertDialog.Builder(this)
                 .setTitle("Chi tiết lịch hẹn: " + appt.getAppointmentCode())
                 .setMessage("• Bác sĩ: " + appt.getDoctorName() + " (" + appt.getSpecialtyName() + ")\n" +
                         "• Ngày khám: " + appt.getAppointmentDate() + "\n" +
@@ -143,8 +195,11 @@ public class PatientAppointmentsActivity extends AppCompatActivity {
                         "• Số thứ tự tiếp nhận: #" + (appt.getQueueNumber() > 0 ? appt.getQueueNumber() : "Chưa cấp") + "\n" +
                         "• Triệu chứng: " + appt.getSymptoms() + "\n" +
                         "• Thời gian đặt: " + appt.getCreatedAt())
-                .setPositiveButton("Đóng", null)
-                .show();
+                .setPositiveButton("Đóng", null);
+        if (Appointment.STATUS_BOOKED.equals(appt.getStatus())) {
+            details.setNeutralButton("Đổi lịch", (dialog, which) -> openReschedule(appt));
+        }
+        details.show();
     }
 
     @Override
