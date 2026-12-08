@@ -1,0 +1,20 @@
+plugins {
+    id 'application'
+}
+
+sourceSets {
+    main.java {
+        srcDirs = ['src']
+        include 'com/**'
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    implementation 'org.json:json:20250517'
+    implementation 'org.xerial:sqlite-jdbc:3.46.1.0'
+}
+
+application {
+    mainClass = 'com.phongkham.server.ServerMain'
+}

@@ -176,6 +176,18 @@
         android:visibility="gone" />
 
     <!-- RecyclerView for Nurse queue -->
+    <Button
+        android:id="@+id/btnNurseSchedule"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Lịch ca và báo rảnh/bận" />
+
+    <Button
+        android:id="@+id/btnNurseAssets"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Vật tư và thiết bị" />
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvNurseQueue"
         android:layout_width="match_parent"

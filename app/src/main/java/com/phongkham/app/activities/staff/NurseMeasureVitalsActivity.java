@@ -10,22 +10,12 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.phongkham.app.R;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.NotificationDao;
-import com.phongkham.app.database.VitalSignDao;
+import com.phongkham.app.network.TcpClient;
 import com.phongkham.app.models.Appointment;
-import com.phongkham.app.models.User;
-import com.phongkham.app.models.VitalSign;
-import com.phongkham.app.utils.SessionManager;
 
-import java.text.SimpleDateFormat;
-import java.util.Calendar;
-import java.util.Locale;
 
 public class NurseMeasureVitalsActivity extends AppCompatActivity {
     private ImageView ivBack;
@@ -33,11 +23,6 @@ public class NurseMeasureVitalsActivity extends AppCompatActivity {
     private EditText etHeight, etWeight, etTemperature, etBloodPressure, etHeartRate, etSpo2, etVitalsNotes;
     private Button btnSaveAndTransfer;
 
-    private VitalSignDao vitalSignDao;
-    private AppointmentDao appointmentDao;
-    private NotificationDao notificationDao;
-    private AuditLogDao auditLogDao;
-    private SessionManager sessionManager;
     private Appointment appointment;
 
     @Override
@@ -45,11 +30,6 @@ public class NurseMeasureVitalsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_nurse_measure_vitals);
 
-        vitalSignDao = new VitalSignDao(this);
-        appointmentDao = new AppointmentDao(this);
-        notificationDao = new NotificationDao(this);
-        auditLogDao = new AuditLogDao(this);
-        sessionManager = new SessionManager(this);
 
         appointment = (Appointment) getIntent().getSerializableExtra("appointment");
 
@@ -78,25 +58,6 @@ public class NurseMeasureVitalsActivity extends AppCompatActivity {
         tvVitalsPatientInfo.setText("Bệnh nhân: " + appointment.getPatientName() + " (STT: #" + appointment.getQueueNumber() + ")");
         tvVitalsDoctorInfo.setText("Bác sĩ tiếp nhận: " + appointment.getDoctorName() + " • Phòng: " + appointment.getRoomCode());
 
-        // Load existing vitals if any
-        VitalSign existing = vitalSignDao.getVitalSignByAppointmentId(appointment.getId());
-        if (existing != null) {
-            etHeight.setText(String.valueOf(existing.getHeight()));
-            etWeight.setText(String.valueOf(existing.getWeight()));
-            etTemperature.setText(String.valueOf(existing.getTemperature()));
-            etBloodPressure.setText(existing.getBloodPressure());
-            etHeartRate.setText(String.valueOf(existing.getHeartRate()));
-            etSpo2.setText(String.valueOf(existing.getSpo2()));
-            etVitalsNotes.setText(existing.getOtherNotes());
-            checkWarningAlerts();
-        } else {
-            etHeight.setText("170");
-            etWeight.setText("65");
-            etTemperature.setText("37.0");
-            etBloodPressure.setText("120/80");
-            etHeartRate.setText("75");
-            etSpo2.setText("98");
-        }
     }
 
     private void checkWarningAlerts() {
@@ -155,34 +116,32 @@ public class NurseMeasureVitalsActivity extends AppCompatActivity {
             return;
         }
 
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
-        String now = sdf.format(Calendar.getInstance().getTime());
-
-        VitalSign vs = new VitalSign(appointment.getId(), appointment.getPatientId(), height, weight, temp, bp, heart, spo2, sessionManager.getFullName(), now);
-        vs.setOtherNotes(notes);
-
-        boolean ok = vitalSignDao.saveVitalSign(vs);
-        if (ok) {
-            // Update appointment status to WAITING for Doctor
-            appointmentDao.updateStatus(appointment.getId(), Appointment.STATUS_WAITING);
-
-            // Notify Doctor (Menu 3.9.5)
-            notificationDao.addNotification(appointment.getDoctorId(), "Bệnh nhân đã sẵn sàng khám",
-                    "Y tá " + sessionManager.getFullName() + " đã đo sinh hiệu và chuyển bệnh nhân " + appointment.getPatientName() + " (STT #" + appointment.getQueueNumber() + ") vào phòng " + appointment.getRoomCode(), "QUEUE");
-
-            // Audit log (Menu 3.9.6)
-            auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_NURSE,
-                    "ĐO SINH HIỆU & CHUYỂN BÁC SĨ", "Đo sinh hiệu và chuyển bệnh nhân " + appointment.getPatientName() + " cho " + appointment.getDoctorName() + " (Phòng " + appointment.getRoomCode() + ")");
-
-            new AlertDialog.Builder(this)
-                    .setTitle("✅ Hoàn Tất Đo Chỉ Số Sinh Hiệu")
-                    .setMessage("Đã lưu chỉ số sinh hiệu thành công và chuyển bệnh nhân " + appointment.getPatientName() + " sang phòng khám " + appointment.getRoomCode() + " cho " + appointment.getDoctorName() + " tiếp nhận khám!")
-                    .setPositiveButton("Xác nhận", (dialog, which) -> finish())
-                    .setCancelable(false)
-                    .show();
-        } else {
-            Toast.makeText(this, "Có lỗi khi lưu chỉ số sinh hiệu!", Toast.LENGTH_SHORT).show();
+        org.json.JSONObject data = new org.json.JSONObject();
+        try {
+            data.put("appointmentId", appointment.getId());
+            data.put("height", height);
+            data.put("weight", weight);
+            data.put("temperature", temp);
+            data.put("bloodPressure", bp);
+            data.put("heartRate", heart);
+            data.put("spo2", spo2);
+            data.put("notes", notes);
+        } catch (org.json.JSONException e) {
+            Toast.makeText(this, "Kiểm tra định dạng chỉ số sinh tồn.", Toast.LENGTH_SHORT).show();
+            return;
         }
+        btnSaveAndTransfer.setEnabled(false);
+        TcpClient.sendRequest("CLINICAL_SAVE_VITALS", data, new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(org.json.JSONObject response) {
+                Toast.makeText(NurseMeasureVitalsActivity.this, "Đã lưu và chuyển bác sĩ.", Toast.LENGTH_LONG).show();
+                finish();
+            }
+
+            @Override public void onError(String message) {
+                btnSaveAndTransfer.setEnabled(true);
+                Toast.makeText(NurseMeasureVitalsActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private double parseDouble(String str) {

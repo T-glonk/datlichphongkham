@@ -1,146 +1,104 @@
 package com.phongkham.server;
 
-import java.io.*;
-import java.net.*;
-import java.text.SimpleDateFormat;
-import java.util.*;
-import java.util.concurrent.*;
-import org.json.*;
+import org.json.JSONObject;
 
-/**
- * SERVER TCP/IP - HỆ THỐNG PHÒNG KHÁM
- * Môn học: Lập Trình Mạng
- * Xử lý: Đăng nhập, Token, Nghiệp vụ đặt lịch, Quản lý Bác sĩ, Phân quyền 4 vai trò.
- */
+import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStreamWriter;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
 public class ServerMain {
-    public static final int PORT = 8888;
-    private static final ExecutorService threadPool = Executors.newCachedThreadPool();
+    private static final int MAX_REQUEST_BYTES = 64 * 1024;
+    private static final int TIMEOUT_MS = configured("CLINIC_TIMEOUT_MS", 5000, 1000, 60000);
+    private static final int BACKLOG = configured("CLINIC_QUEUE", 32, 4, 128);
 
-    public static void main(String[] args) {
-        System.out.println("=================================================================");
-        System.out.println("       🏥 TCP/IP SERVER - QUẢN LÝ ĐẶT LỊCH PHÒNG KHÁM 🏥       ");
-        System.out.println("       Môn học: Lập Trình Mạng                                   ");
-        System.out.println("=================================================================");
-        
-        // Khởi tạo Database Server
+    public static void main(String[] args) throws Exception {
+        if (args.length != 0) {
+            ClinicBackup.run(args);
+            return;
+        }
+        String host = System.getenv().getOrDefault("CLINIC_BIND_HOST", "127.0.0.1");
+        int port = Integer.parseInt(System.getenv().getOrDefault("CLINIC_PORT", "8888"));
+        boolean tls = Boolean.parseBoolean(System.getenv().getOrDefault("CLINIC_TLS", "false"));
+        if ("production".equalsIgnoreCase(System.getenv("CLINIC_PROFILE"))
+                && (!tls || System.getenv("CLINIC_TEST_OTP_DIR") != null)) {
+            throw new IllegalArgumentException("Môi trường vận hành yêu cầu TLS và kênh OTP đã cấu hình phù hợp.");
+        }
+        int threads = configured("CLINIC_WORKERS", 8, 1, 32);
         ServerDatabase.init();
-
-        try (ServerSocket serverSocket = new ServerSocket(PORT)) {
-            System.out.println("[SERVER READY] Đang lắng nghe kết nối TCP trên Port: " + PORT);
-            System.out.println("[IP MÁY CHỦ] IP Local: 127.0.0.1 (Emulator dùng: 10.0.2.2)");
-            System.out.println("-----------------------------------------------------------------");
-
+        ThreadPoolExecutor workers = new ThreadPoolExecutor(threads, threads, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(BACKLOG));
+        ClinicMetrics.usePool(workers);
+        try (ServerSocket listener = ClinicTransport.listener(host, tls); ClinicJobs jobs = new ClinicJobs()) {
+            listener.bind(new InetSocketAddress(host, port), BACKLOG);
+            System.out.println("Máy chủ phòng khám đang lắng nghe tại " + host + ":" + port);
             while (true) {
-                Socket clientSocket = serverSocket.accept();
-                System.out.println("[TCP CONNECT] Client mới kết nối từ: " + clientSocket.getRemoteSocketAddress());
-                threadPool.execute(new ClientHandler(clientSocket));
+                Socket socket = listener.accept();
+                try {
+                    workers.execute(() -> serve(socket));
+                } catch (RejectedExecutionException e) {
+                    ClinicMetrics.rejectedConnection();
+                    socket.close();
+                }
             }
-        } catch (IOException e) {
-            System.err.println("[SERVER ERROR] Lỗi ServerSocket: " + e.getMessage());
+        } finally {
+            workers.shutdownNow();
         }
     }
 
-    // Xử lý từng Client trên 1 Thread riêng biệt
-    static class ClientHandler implements Runnable {
-        private final Socket socket;
+    private static int configured(String name, int fallback, int minimum, int maximum) {
+        int value = Integer.parseInt(System.getenv().getOrDefault(name, String.valueOf(fallback)));
+        if (value < minimum || value > maximum) throw new IllegalArgumentException(name + " ngoài giới hạn.");
+        return value;
+    }
 
-        public ClientHandler(Socket socket) {
-            this.socket = socket;
-        }
-
-        @Override
-        public void run() {
-            try (
-                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "UTF-8"));
-                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "UTF-8"))
-            ) {
-                String inputLine;
-                while ((inputLine = in.readLine()) != null) {
-                    if (inputLine.trim().isEmpty()) continue;
-                    System.out.println("\n[TCP RECV ←] " + socket.getRemoteSocketAddress() + ": " + inputLine);
-
-                    JSONObject request = new JSONObject(inputLine);
-                    String action = request.optString("action", "");
-                    JSONObject data = request.optJSONObject("data");
-                    if (data == null) data = new JSONObject();
-
-                    JSONObject response = handleAction(action, data);
-                    String responseStr = response.toString();
-
-                    System.out.println("[TCP SEND →] " + socket.getRemoteSocketAddress() + ": " + responseStr);
-                    out.write(responseStr);
-                    out.newLine();
-                    out.flush();
+    static void serve(Socket connection) {
+        try (Socket socket = connection) {
+            socket.setSoTimeout(TIMEOUT_MS);
+            InputStream in = socket.getInputStream();
+            BufferedWriter out = new BufferedWriter(new OutputStreamWriter(
+                    socket.getOutputStream(), StandardCharsets.UTF_8));
+            for (int count = 0; count < 16; count++) {
+                String line = readLine(in);
+                if (line == null) return;
+                JSONObject response;
+                try {
+                    if (!line.trim().startsWith("{") || !line.trim().endsWith("}")) {
+                        throw new IllegalArgumentException();
+                    }
+                    response = ClinicProtocol.handle(new JSONObject(line), socket.getInetAddress().getHostAddress());
+                } catch (org.json.JSONException | IllegalArgumentException e) {
+                    response = ClinicProtocol.envelope("",
+                            ClinicProtocol.error("VALIDATION_ERROR", "Thông điệp JSON không hợp lệ."));
                 }
-            } catch (Exception e) {
-                System.out.println("[TCP DISCONNECT] Client ngắt kết nối: " + socket.getRemoteSocketAddress());
-            } finally {
-                try { socket.close(); } catch (IOException ignored) {}
+                out.write(response.toString());
+                out.write('\n');
+                out.flush();
             }
+        } catch (java.net.ProtocolException oversizedRequest) {
+            System.err.println("CLINIC_REQUEST_TOO_LARGE");
+        } catch (IOException ignored) {
+            // Đóng kết nối khi hết thời gian chờ hoặc client ngắt kết nối.
         }
+    }
 
-        private JSONObject handleAction(String action, JSONObject data) {
-            JSONObject res = new JSONObject();
-            try {
-                switch (action) {
-                    case "LOGIN":
-                        return ServerDatabase.login(data.optString("account"), data.optString("password"));
-
-                    case "REGISTER":
-                        return ServerDatabase.register(data);
-
-                    case "GET_SPECIALTIES":
-                        return ServerDatabase.getSpecialties();
-
-                    case "GET_DOCTORS":
-                        return ServerDatabase.getDoctors(data.optString("keyword"), data.optInt("specialtyId", 0));
-
-                    case "GET_AVAILABLE_SLOTS":
-                        return ServerDatabase.getAvailableSlots(data.optInt("doctorId"), data.optString("date"));
-
-                    case "BOOK_APPOINTMENT":
-                        return ServerDatabase.bookAppointment(data);
-
-                    case "GET_PATIENT_APPOINTMENTS":
-                        return ServerDatabase.getPatientAppointments(data.optInt("patientId"));
-
-                    case "GET_DOCTOR_APPOINTMENTS":
-                        return ServerDatabase.getDoctorAppointments(data.optInt("doctorId"), data.optString("date"));
-
-                    case "GET_ALL_APPOINTMENTS":
-                        return ServerDatabase.getAllAppointments(data.optString("date"));
-
-                    case "UPDATE_APPOINTMENT_STATUS":
-                        return ServerDatabase.updateStatus(data.optInt("appointmentId"), data.optString("status"));
-
-                    case "CHECK_IN_PATIENT":
-                        return ServerDatabase.checkInPatient(data.optInt("appointmentId"), data.optString("date"));
-
-                    case "SAVE_MEDICAL_RECORD":
-                        return ServerDatabase.saveMedicalRecord(data);
-
-                    case "GET_MEDICAL_RECORD":
-                        return ServerDatabase.getMedicalRecord(data.optInt("appointmentId"));
-
-                    case "CREATE_INVOICE":
-                        return ServerDatabase.createInvoice(data);
-
-                    case "ADD_REVIEW":
-                        return ServerDatabase.addReview(data);
-
-                    case "GET_AUDIT_LOGS":
-                        return ServerDatabase.getAuditLogs();
-
-                    default:
-                        res.put("status", "ERROR");
-                        res.put("message", "Hành động không hợp lệ: " + action);
-                        return res;
-                }
-            } catch (Exception e) {
-                res.put("status", "ERROR");
-                res.put("message", "Lỗi xử lý nghiệp vụ Server: " + e.getMessage());
-                return res;
-            }
+    private static String readLine(InputStream input) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        while (line.size() <= MAX_REQUEST_BYTES) {
+            int next = input.read();
+            if (next == -1) return null;
+            if (next == '\n') return line.toString(StandardCharsets.UTF_8);
+            line.write(next);
         }
+        throw new java.net.ProtocolException("Thông điệp vượt kích thước tối đa");
     }
 }

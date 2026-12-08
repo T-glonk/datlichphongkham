@@ -1,170 +1,227 @@
 package com.phongkham.app.activities.staff;
 
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.phongkham.app.R;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.InvoiceDao;
 import com.phongkham.app.models.Appointment;
-import com.phongkham.app.models.Invoice;
-import com.phongkham.app.models.User;
-import com.phongkham.app.utils.DateTimeUtils;
-import com.phongkham.app.utils.SessionManager;
+import com.phongkham.app.network.ClinicApi;
+import com.phongkham.app.network.TcpClient;
+
+import org.json.JSONObject;
+
+import java.text.NumberFormat;
+import java.util.Locale;
 
 public class StaffInvoiceActivity extends AppCompatActivity {
-    private ImageView ivBack;
-    private TextView tvInvoicePatient, tvInvoiceDoctor, tvInvoiceCode, tvTotalAmount;
-    private EditText etConsultationFee, etMedicineFee, etTestFee;
-    private Spinner spinnerPaymentMethod;
-    private Button btnConfirmPayment;
-
-    private InvoiceDao invoiceDao;
-    private AuditLogDao auditLogDao;
-    private SessionManager sessionManager;
+    private static final String[] METHODS = {"CASH", "TRANSFER", "CARD"};
+    private EditText consultationFee, serviceFee;
+    private TextView totalAmount;
+    private Spinner paymentMethod;
+    private Button submit;
     private Appointment appointment;
+    private String status;
+    private JSONObject invoice;
+    private long outstanding;
+    private boolean requestInProgress;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_staff_invoice);
-
-        invoiceDao = new InvoiceDao(this);
-        auditLogDao = new AuditLogDao(this);
-        sessionManager = new SessionManager(this);
-
         appointment = (Appointment) getIntent().getSerializableExtra("appointment");
-
-        initViews();
-        displayData();
-        setupPaymentMethods();
-        setupListeners();
-    }
-
-    private void initViews() {
-        ivBack = findViewById(R.id.ivBack);
-        tvInvoicePatient = findViewById(R.id.tvInvoicePatient);
-        tvInvoiceDoctor = findViewById(R.id.tvInvoiceDoctor);
-        tvInvoiceCode = findViewById(R.id.tvInvoiceCode);
-        tvTotalAmount = findViewById(R.id.tvTotalAmount);
-        etConsultationFee = findViewById(R.id.etConsultationFee);
-        etMedicineFee = findViewById(R.id.etMedicineFee);
-        etTestFee = findViewById(R.id.etTestFee);
-        spinnerPaymentMethod = findViewById(R.id.spinnerPaymentMethod);
-        btnConfirmPayment = findViewById(R.id.btnConfirmPayment);
-    }
-
-    private void displayData() {
+        findViewById(R.id.ivBack).setOnClickListener(v -> finish());
+        consultationFee = findViewById(R.id.etConsultationFee);
+        serviceFee = findViewById(R.id.etTestFee);
+        totalAmount = findViewById(R.id.tvTotalAmount);
+        paymentMethod = findViewById(R.id.spinnerPaymentMethod);
+        submit = findViewById(R.id.btnConfirmPayment);
+        consultationFee.setEnabled(false);
+        serviceFee.setEnabled(false);
+        submit.setEnabled(false);
+        paymentMethod.setEnabled(false);
+        paymentMethod.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Tiền mặt", "Chuyển khoản", "Thẻ"}));
         if (appointment == null) return;
-        tvInvoicePatient.setText("Bệnh nhân: " + appointment.getPatientName());
-        tvInvoiceDoctor.setText("Bác sĩ khám: " + appointment.getDoctorName() + " (" + appointment.getSpecialtyName() + ")");
-        tvInvoiceCode.setText("Mã lịch hẹn: " + appointment.getAppointmentCode());
 
-        double consultFee = appointment.getFee() > 0 ? appointment.getFee() : 200000;
-        etConsultationFee.setText(String.valueOf((int) consultFee));
-        etMedicineFee.setText("150000");
-        etTestFee.setText("0");
+        ((TextView) findViewById(R.id.tvInvoicePatient)).setText("Bệnh nhân: " + appointment.getPatientName());
+        ((TextView) findViewById(R.id.tvInvoiceDoctor)).setText("Bác sĩ: " + appointment.getDoctorName());
+        ((TextView) findViewById(R.id.tvInvoiceCode)).setText("Mã lượt khám: " + appointment.getAppointmentCode());
 
-        calculateTotal();
+        submit.setOnClickListener(v -> {
+            if ("DRAFT".equals(status)) request("INVOICE_CREATE", null);
+            else if (canCollect()) collectPayment(METHODS[paymentMethod.getSelectedItemPosition()]);
+        });
+        findViewById(R.id.btnViewReceipts).setOnClickListener(v -> showReceipts());
+        request("INVOICE_GET", null);
     }
 
-    private void setupPaymentMethods() {
-        String[] methods = {"Tiền mặt tại quầy", "Chuyển khoản QR Code ngân hàng", "Bảo hiểm Y Tế (BHYT)", "Thẻ ATM / Visa / Mastercard"};
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, methods);
-        spinnerPaymentMethod.setAdapter(adapter);
+    private void request(String action, String method) {
+        if (requestInProgress) return;
+        requestInProgress = true;
+        submit.setEnabled(false);
+        ClinicApi.appointmentAction(action, appointment.getId(), method == null ? null : "method", method,
+                invoiceCallback(action));
     }
 
-    private void calculateTotal() {
-        double consult = parseDouble(etConsultationFee.getText().toString());
-        double med = parseDouble(etMedicineFee.getText().toString());
-        double test = parseDouble(etTestFee.getText().toString());
-        double total = consult + med + test;
-        tvTotalAmount.setText(DateTimeUtils.formatCurrency(total));
-    }
-
-    private double parseDouble(String str) {
-        try {
-            return Double.parseDouble(str.trim());
-        } catch (Exception e) {
-            return 0;
-        }
-    }
-
-    private void setupListeners() {
-        ivBack.setOnClickListener(v -> finish());
-
-        TextWatcher watcher = new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                calculateTotal();
+    private TcpClient.ResponseCallback invoiceCallback(String action) {
+        return new TcpClient.ResponseCallback() {
+            @Override public void onSuccess(JSONObject response) {
+                requestInProgress = false;
+                JSONObject current = response.optJSONObject("data");
+                if (current == null || isFinishing()) return;
+                showInvoice(current);
+                JSONObject receipt = response.optJSONObject("receipt");
+                if (receipt != null) showReceipt(receipt);
             }
 
-            @Override
-            public void afterTextChanged(Editable s) {}
+            @Override public void onError(String message) {
+                requestInProgress = false;
+                Toast.makeText(StaffInvoiceActivity.this, message, Toast.LENGTH_LONG).show();
+                submit.setEnabled("DRAFT".equals(status) || canCollect());
+                if (!"INVOICE_GET".equals(action)) request("INVOICE_GET", null);
+            }
         };
-
-        etConsultationFee.addTextChangedListener(watcher);
-        etMedicineFee.addTextChangedListener(watcher);
-        etTestFee.addTextChangedListener(watcher);
-
-        btnConfirmPayment.setOnClickListener(v -> handleConfirmPayment());
     }
 
-    private void handleConfirmPayment() {
-        if (appointment == null) return;
+    private boolean canCollect() {
+        return "ISSUED".equals(status) || "PARTIAL".equals(status);
+    }
 
-        double consult = parseDouble(etConsultationFee.getText().toString());
-        double med = parseDouble(etMedicineFee.getText().toString());
-        double test = parseDouble(etTestFee.getText().toString());
-        double total = consult + med + test;
-        String method = spinnerPaymentMethod.getSelectedItem().toString();
+    private void collectPayment(String method) {
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(this);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        EditText amount = new EditText(this);
+        amount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        amount.setHint("Số tiền VND");
+        amount.setText(String.valueOf(outstanding));
+        fields.addView(amount);
+        EditText reference = new EditText(this);
+        reference.setHint("Mã tham chiếu giao dịch");
+        android.widget.CheckBox confirmed = new android.widget.CheckBox(this);
+        confirmed.setText("Đã đối soát và nhận được chuyển khoản");
+        if ("TRANSFER".equals(method)) {
+            fields.addView(reference);
+            fields.addView(confirmed);
+        }
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Ghi nhận thanh toán").setView(fields)
+                .setPositiveButton("Ghi nhận", (dialog, which) -> {
+                    JSONObject data = new JSONObject();
+                    try {
+                        data.put("appointmentId", appointment.getId());
+                        data.put("method", method);
+                        data.put("amount", amount.getText().toString());
+                        data.put("reference", reference.getText().toString());
+                        data.put("confirmed", confirmed.isChecked());
+                    } catch (org.json.JSONException e) {
+                        return;
+                    }
+                    requestInProgress = true;
+                    submit.setEnabled(false);
+                    TcpClient.sendRequest("PAYMENT_CREATE", data, invoiceCallback("PAYMENT_CREATE"));
+                }).setNegativeButton("Hủy", null).show();
+    }
 
-        Invoice invoice = new Invoice();
-        invoice.setAppointmentId(appointment.getId());
-        invoice.setAppointmentCode(appointment.getAppointmentCode());
-        invoice.setPatientId(appointment.getPatientId());
-        invoice.setPatientName(appointment.getPatientName());
-        invoice.setConsultationFee(consult);
-        invoice.setMedicineFee(med);
-        invoice.setTestFee(test);
-        invoice.setTotalAmount(total);
-        invoice.setStatus(Invoice.STATUS_PAID);
-        invoice.setPaymentMethod(method);
+    private void showReceipts() {
+        org.json.JSONArray receipts = invoice == null ? null : invoice.optJSONArray("receipts");
+        if (receipts == null || receipts.length() == 0) return;
+        String[] names = new String[receipts.length()];
+        for (int i = 0; i < names.length; i++) {
+            JSONObject item = receipts.optJSONObject(i);
+            names[i] = item.optString("paymentCode") + " · " + currency(item.optLong("amount"));
+        }
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Biên nhận")
+                .setItems(names, (dialog, which) -> showReceipt(receipts.optJSONObject(which)))
+                .setNegativeButton("Đóng", null).show();
+    }
 
-        boolean ok = invoiceDao.createOrUpdateInvoice(invoice);
-        if (ok) {
-            auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_STAFF,
-                    "THU PHÍ KHÁM", "Thu viện phí số tiền " + DateTimeUtils.formatCurrency(total) + " cho bệnh nhân " + appointment.getPatientName() + " (Mã " + appointment.getAppointmentCode() + ") qua " + method);
+    private void showReceipt(JSONObject receipt) {
+        String identifier = receipt.optString("paymentCode");
+        String text = "Phòng khám Lê Lợi\nBiên nhận " + identifier + "\nLượt khám " + appointment.getAppointmentCode()
+                + "\nSố tiền đã thu " + currency(receipt.optLong("amount"))
+                + "\nPhương thức " + receipt.optString("method") + "\nThời điểm " + receipt.optString("paidAt")
+                + (receipt.optLong("refunded") > 0 ? "\nĐã hoàn " + currency(receipt.optLong("refunded")) : "");
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Biên nhận thanh toán").setMessage(text)
+                .setPositiveButton("In hoặc lưu PDF", (dialog, which) -> {
+                    android.webkit.WebView document = new android.webkit.WebView(this);
+                    document.setWebViewClient(new android.webkit.WebViewClient() {
+                        @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                            android.print.PrintManager printer = (android.print.PrintManager) getSystemService(PRINT_SERVICE);
+                            if (printer != null) printer.print(identifier, view.createPrintDocumentAdapter(identifier), null);
+                        }
+                    });
+                    document.loadDataWithBaseURL(null, "<html><meta charset='utf-8'><body style='white-space:pre-line'>"
+                            + android.text.TextUtils.htmlEncode(text) + "</body></html>", "text/html", "UTF-8", null);
+                })                .setNeutralButton("Đề nghị hoàn tiền", (dialog, which) -> requestRefund(receipt))
+                .setNegativeButton("Đóng", null).show();
+    }
 
-            new AlertDialog.Builder(this)
-                    .setTitle("🧾 Đã lập hóa đơn thu phí thành công!")
-                    .setMessage("• Mã khám: " + appointment.getAppointmentCode() + "\n" +
-                            "• Bệnh nhân: " + appointment.getPatientName() + "\n" +
-                            "• Tiền khám: " + DateTimeUtils.formatCurrency(consult) + "\n" +
-                            "• Tiền thuốc: " + DateTimeUtils.formatCurrency(med) + "\n" +
-                            "• Tiền xét nghiệm: " + DateTimeUtils.formatCurrency(test) + "\n" +
-                            "----------------------------------\n" +
-                            "• TỔNG CỘNG: " + DateTimeUtils.formatCurrency(total) + "\n" +
-                            "• Hình thức: " + method + "\n" +
-                            "• Trạng thái: ĐÃ THANH TOÁN")
-                    .setPositiveButton("In biên lai & Hoàn tất", (dialog, which) -> finish())
-                    .show();
+    private void requestRefund(JSONObject receipt) {
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(this);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        EditText amount = new EditText(this);
+        amount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        amount.setHint("Số tiền hoàn (VND)");
+        EditText evidence = new EditText(this);
+        evidence.setHint("Mã chứng từ");
+        EditText reason = new EditText(this);
+        reason.setHint("Lý do");
+        fields.addView(amount);
+        fields.addView(evidence);
+        fields.addView(reason);
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Đề nghị điều chỉnh thanh toán")
+                .setView(fields).setPositiveButton("Gửi phê duyệt", (dialog, which) -> {
+                    JSONObject data = new JSONObject();
+                    try {
+                        data.put("paymentId", receipt.optInt("id"));
+                        data.put("amount", amount.getText().toString());
+                        data.put("evidence", evidence.getText().toString());
+                        data.put("reason", reason.getText().toString());
+                    } catch (org.json.JSONException e) {
+                        return;
+                    }
+                    TcpClient.sendRequest("PAYMENT_ADJUSTMENT_REQUEST", data, new TcpClient.ResponseCallback() {
+                        @Override public void onSuccess(JSONObject response) {
+                            Toast.makeText(StaffInvoiceActivity.this, "Đã gửi phê duyệt", Toast.LENGTH_SHORT).show();
+                        }
+                        @Override public void onError(String message) {
+                            Toast.makeText(StaffInvoiceActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }).setNegativeButton("Hủy", null).show();
+    }
+
+    private static String currency(long amount) {
+        return NumberFormat.getIntegerInstance(new Locale("vi", "VN")).format(amount) + " ₫";
+    }
+
+
+    private void showInvoice(JSONObject invoice) {
+        this.invoice = invoice;
+        status = invoice.optString("status");
+        outstanding = invoice.optLong("outstanding");
+        org.json.JSONArray receipts = invoice.optJSONArray("receipts");
+        findViewById(R.id.btnViewReceipts).setEnabled(receipts != null && receipts.length() > 0);
+        consultationFee.setText(String.valueOf(invoice.optLong("consultationFee")));
+        serviceFee.setText(String.valueOf(invoice.optLong("serviceFee")));
+        String formatted = NumberFormat.getIntegerInstance(new Locale("vi", "VN")).format(invoice.optLong("total"));
+        totalAmount.setText(formatted + " ₫ · Còn phải thu " + currency(outstanding));
+        paymentMethod.setEnabled(canCollect());
+        submit.setEnabled("DRAFT".equals(status) || canCollect());
+        if ("PAID".equals(status)) {
+            for (int i = 0; i < METHODS.length; i++) {
+                if (METHODS[i].equals(invoice.optString("method"))) paymentMethod.setSelection(i);
+            }
+            submit.setText("Đã thanh toán");
         } else {
-            Toast.makeText(this, "Có lỗi xảy ra khi lưu hóa đơn!", Toast.LENGTH_SHORT).show();
+            submit.setText("DRAFT".equals(status) ? "Lập hóa đơn" : "Ghi nhận thanh toán");
         }
     }
 }

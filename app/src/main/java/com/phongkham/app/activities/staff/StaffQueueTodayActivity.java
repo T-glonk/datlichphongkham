@@ -9,30 +9,22 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
+import com.phongkham.app.network.ClinicApi;
 import com.phongkham.app.adapters.AppointmentAdapter;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
-import com.phongkham.app.database.DoctorDao;
 import com.phongkham.app.models.Appointment;
 import com.phongkham.app.models.Doctor;
 import com.phongkham.app.models.User;
 import com.phongkham.app.utils.DateTimeUtils;
-import com.phongkham.app.utils.SessionManager;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class StaffQueueTodayActivity extends AppCompatActivity {
-    private SessionManager sessionManager;
-    private AppointmentDao appointmentDao;
-    private DoctorDao doctorDao;
-    private AuditLogDao auditLogDao;
 
     private ImageView ivBack;
     private Spinner spinnerQueueDoctor;
@@ -49,10 +41,6 @@ public class StaffQueueTodayActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_staff_queue_today);
 
-        sessionManager = new SessionManager(this);
-        appointmentDao = new AppointmentDao(this);
-        doctorDao = new DoctorDao(this);
-        auditLogDao = new AuditLogDao(this);
 
         initViews();
         setupDoctorSpinner();
@@ -70,7 +58,19 @@ public class StaffQueueTodayActivity extends AppCompatActivity {
     }
 
     private void setupDoctorSpinner() {
-        doctorList = doctorDao.getAllDoctors();
+        ClinicApi.listDoctors(new ClinicApi.CatalogCallback<Doctor>() {
+            @Override public void onLoaded(List<Doctor> entries) {
+                if (isFinishing()) return;
+                doctorList = entries;
+                showDoctors();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(StaffQueueTodayActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showDoctors() {
         List<String> names = new ArrayList<>();
         names.add("--- Tất cả bác sĩ hôm nay ---");
         for (Doctor d : doctorList) {
@@ -98,16 +98,24 @@ public class StaffQueueTodayActivity extends AppCompatActivity {
 
     private void loadQueue() {
         String today = DateTimeUtils.getToday();
-        List<Appointment> allToday = appointmentDao.getAppointmentsByDate(today);
+        ClinicApi.listAppointments("GET_ALL_APPOINTMENTS", today, new ClinicApi.ListCallback() {
+            @Override public void onLoaded(List<Appointment> rows) {
+                if (!isFinishing()) showQueue(rows);
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(StaffQueueTodayActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void showQueue(List<Appointment> allToday) {
 
         queueList.clear();
         for (Appointment a : allToday) {
             // Chỉ lấy các bệnh nhân đã check-in hoặc đang trong quy trình khám
             boolean isCheckedIn = a.getQueueNumber() > 0 ||
-                    Appointment.STATUS_CONFIRMED.equals(a.getStatus()) ||
-                    Appointment.STATUS_WAITING.equals(a.getStatus()) ||
-                    Appointment.STATUS_CALLED.equals(a.getStatus()) ||
-                    Appointment.STATUS_EXAMINING.equals(a.getStatus());
+                    Appointment.STATUS_ARRIVED.equals(a.getStatus()) ||
+                    Appointment.STATUS_IN_PROGRESS.equals(a.getStatus());
 
             if (isCheckedIn) {
                 if (selectedDoctorId == null || a.getDoctorId() == selectedDoctorId) {
@@ -127,7 +135,7 @@ public class StaffQueueTodayActivity extends AppCompatActivity {
             adapter = new AppointmentAdapter(this, queueList, User.ROLE_STAFF, new AppointmentAdapter.OnAppointmentActionListener() {
                 @Override
                 public void onPrimaryAction(Appointment appointment) {
-                    Toast.makeText(StaffQueueTodayActivity.this, "Đã gọi loa mời BN " + appointment.getPatientName() + " (STT " + appointment.getQueueNumber() + ") vào khám!", Toast.LENGTH_SHORT).show();
+                    onItemClick(appointment);
                 }
 
                 @Override

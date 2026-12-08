@@ -76,6 +76,25 @@
                 android:inputType="phone"
                 android:textSize="13sp" />
 
+            <Button
+                android:id="@+id/btnLookupPatient"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Tra cứu hồ sơ bệnh nhân" />
+
+            <EditText
+                android:id="@+id/etStaffPatientBirthDate"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:hint="Ngày sinh (YYYY-MM-DD)"
+                android:inputType="date" />
+
+            <CheckBox
+                android:id="@+id/cbSharedPhoneVerified"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Đã xác minh đây là người khác dùng chung số điện thoại" />
+
             <!-- Select Doctor -->
             <TextView
                 android:layout_width="wrap_content"
@@ -92,6 +111,12 @@
                 android:layout_height="48dp"
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_edit_text" />
+
+            <Spinner
+                android:id="@+id/spinnerClinicService"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:contentDescription="Dịch vụ khám" />
 
             <!-- Select Date -->
             <TextView

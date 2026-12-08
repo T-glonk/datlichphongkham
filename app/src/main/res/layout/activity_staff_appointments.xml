@@ -23,6 +23,7 @@
             app:tint="@color/white" />
 
         <TextView
+            android:id="@+id/tvStaffScreenTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
@@ -32,6 +33,24 @@
             android:textSize="17sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <Button
+        android:id="@+id/btnStaffSchedule"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Lịch ca và phân ca" />
+
+    <Button
+        android:id="@+id/btnStaffHandover"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Bàn giao ca lễ tân" />
+
+    <Button
+        android:id="@+id/btnStaffFollowUp"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Tái khám và liên hệ bệnh nhân" />
 
     <!-- Search Bar for Patient & Date Filter -->
     <LinearLayout

@@ -17,13 +17,11 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.phongkham.app.R;
+import com.phongkham.app.network.ClinicApi;
 import com.phongkham.app.activities.AuthActivity;
 import com.phongkham.app.adapters.AppointmentAdapter;
-import com.phongkham.app.database.AppointmentDao;
-import com.phongkham.app.database.AuditLogDao;
 import com.phongkham.app.models.Appointment;
 import com.phongkham.app.models.User;
-import com.phongkham.app.utils.DateTimeUtils;
 import com.phongkham.app.utils.SessionManager;
 
 import java.util.ArrayList;
@@ -31,8 +29,6 @@ import java.util.List;
 
 public class NurseMainActivity extends AppCompatActivity {
     private SessionManager sessionManager;
-    private AppointmentDao appointmentDao;
-    private AuditLogDao auditLogDao;
 
     private TextView tvNurseHeaderName, tvCurrentCallingNumber, tvCurrentCallingPatient, tvCurrentCallingRoom, tvNurseQueueTitle, tvNurseEmptyState;
     private ImageView ivNurseLogout;
@@ -51,11 +47,8 @@ public class NurseMainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_nurse_main);
 
         sessionManager = new SessionManager(this);
-        appointmentDao = new AppointmentDao(this);
-        auditLogDao = new AuditLogDao(this);
 
         initViews();
-        loadQueue();
         setupListeners();
     }
 
@@ -77,8 +70,16 @@ public class NurseMainActivity extends AppCompatActivity {
     }
 
     private void loadQueue() {
-        allList = appointmentDao.getAppointmentsByDate(DateTimeUtils.getToday());
-        filterQueue();
+        ClinicApi.listAppointments("CLINICAL_NURSE_QUEUE", null, new ClinicApi.ListCallback() {
+            @Override public void onLoaded(List<Appointment> appointments) {
+                if (isFinishing()) return;
+                allList = appointments;
+                filterQueue();
+            }
+            @Override public void onError(String message) {
+                Toast.makeText(NurseMainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void filterQueue() {
@@ -115,8 +116,7 @@ public class NurseMainActivity extends AppCompatActivity {
 
                 @Override
                 public void onSecondaryAction(Appointment appointment) {
-                    // Đánh dấu vắng mặt (Menu 3.7)
-                    handleMarkNoShow(appointment);
+
                 }
 
                 @Override
@@ -146,31 +146,18 @@ public class NurseMainActivity extends AppCompatActivity {
                     intent.putExtra("appointment", appt);
                     startActivity(intent);
                 })
-                .setNegativeButton("Báo Vắng Mặt", (dialog, which) -> handleMarkNoShow(appt))
                 .setNeutralButton("Đóng", null)
                 .show();
     }
 
-    private void handleMarkNoShow(Appointment appt) {
-        String[] reasons = {"Không có mặt khi gọi 3 lần", "Bệnh nhân đã rời phòng khám", "Bận đột xuất", "Lý do khác"};
-        new AlertDialog.Builder(this)
-                .setTitle("Đánh dấu bệnh nhân vắng mặt")
-                .setItems(reasons, (dialog, which) -> {
-                    String reason = reasons[which];
-                    appointmentDao.updateStatus(appt.getId(), Appointment.STATUS_NOSHOW);
-                    auditLogDao.log(sessionManager.getUserId(), sessionManager.getFullName(), User.ROLE_NURSE,
-                            "ĐÁNH DẤU VẮNG MẶT", "Y tá đánh dấu vắng mặt bệnh nhân " + appt.getPatientName() + " - Lý do: " + reason);
-                    Toast.makeText(this, "Đã cập nhật trạng thái vắng mặt", Toast.LENGTH_SHORT).show();
-                    loadQueue();
-                })
-                .setNegativeButton("Hủy", null)
-                .show();
-    }
-
     private void setupListeners() {
+        findViewById(R.id.btnNurseSchedule).setOnClickListener(v -> startActivity(new Intent(this,
+                com.phongkham.app.activities.ClinicScheduleActivity.class)));
+        findViewById(R.id.btnNurseAssets).setOnClickListener(v -> startActivity(
+                new Intent(this, com.phongkham.app.activities.ClinicOperationsActivity.class)));
         btnCallNext.setOnClickListener(v -> {
             for (Appointment a : displayList) {
-                if (Appointment.STATUS_CONFIRMED.equals(a.getStatus()) || Appointment.STATUS_WAITING.equals(a.getStatus())) {
+                if (Appointment.STATUS_ARRIVED.equals(a.getStatus())) {
                     showCallingDialog(a);
                     return;
                 }
